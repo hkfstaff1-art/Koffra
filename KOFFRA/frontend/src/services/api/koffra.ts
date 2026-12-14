@@ -8,8 +8,19 @@ export interface VaultGrant {
   encrypted_key: Envelope | string
 }
 
+export type Role = 'admin' | 'collaborator'
+
+export const ROLE_LABELS: Record<Role, string> = { admin: 'Administrateur', collaborator: 'Collaborateur' }
+
+export interface SpaceGrant {
+  space_uuid: string
+  owner: { uuid: string; name: string; status: string }
+  type: 'confirmed' | 'sealed'
+  encrypted_key: Envelope | string
+}
+
 export interface MeResponse {
-  user: { uuid: string; name: string; email: string; status: string; last_login_at: string | null; created_at: string | null }
+  user: { uuid: string; name: string; email: string; status: string; role: Role; last_login_at: string | null; created_at: string | null }
   device: { uuid: string; label: string } | null
   keys: {
     kdf_params: KdfParams
@@ -18,7 +29,10 @@ export interface MeResponse {
     encrypted_private_key: Envelope
     current_vault_key_version: number | null
     vault_key_grants: VaultGrant[]
+    space_grants: SpaceGrant[]
   }
+  /** espace personnel (collaborateur) */
+  space_uuid: string | null
   limits: { max_accounts: number; used_seats: number }
 }
 
@@ -36,6 +50,7 @@ export interface KdfDefaults {
 
 export interface ApiVaultItem {
   uuid: string
+  space_uuid: string | null
   category_uuid: string | null
   payload: Envelope
   key_version: number
@@ -50,6 +65,7 @@ export interface ApiVaultItem {
 
 export interface ApiCategory {
   uuid: string
+  space_uuid: string | null
   name: Envelope
   key_version: number
   icon: string | null
@@ -75,8 +91,11 @@ export interface AdminInfo {
   uuid: string
   name: string
   email: string
+  role: Role
   status: 'active' | 'disabled'
   public_key: string
+  space_uuid: string | null
+  /** admin : coffre commun ; collaborateur : son espace */
   vault_access: 'confirmed' | 'pending_confirmation' | 'none'
   is_me: boolean
   last_login_at: string | null
@@ -86,6 +105,7 @@ export interface AdminInfo {
 export interface InvitationInfo {
   uuid: string
   email: string
+  role: Role
   invited_by: string | null
   expires_at: string
   created_at: string
@@ -157,17 +177,20 @@ export const koffra = {
   logoutOthers: () => api.post('/devices/logout-others'),
 
   admins: () => api.get<{ data: AdminInfo[]; current_vault_key_version: number | null }>('/admins'),
-  grantVault: (userUuid: string, keyVersion: number, sealedKey: string) =>
-    api.post(`/admins/${userUuid}/vault-grant`, { key_version: keyVersion, sealed_key: sealedKey }),
+  grantVault: (userUuid: string, keyVersion: number, sealedKey: string, spaceGrants: { space_uuid: string; sealed_key: string }[]) =>
+    api.post(`/admins/${userUuid}/vault-grant`, { key_version: keyVersion, sealed_key: sealedKey, space_grants: spaceGrants }),
+  createSpace: (userUuid: string, body: { space_uuid: string; own_grant: Envelope; sealed_grants: { user_uuid: string; sealed_key: string }[] }) =>
+    api.post(`/admins/${userUuid}/space`, body),
+  confirmSpace: (spaceUuid: string, encryptedKey: Envelope) => api.post('/space-grants/confirm', { space_uuid: spaceUuid, encrypted_key: encryptedKey }),
   confirmVault: (keyVersion: number, encryptedKey: Envelope) =>
     api.post('/vault-grants/confirm', { key_version: keyVersion, encrypted_key: encryptedKey }),
   disableAdmin: (uuid: string) => api.delete<{ rotation_recommended: boolean }>(`/admins/${uuid}`),
 
   invitations: () => api.get<{ data: InvitationInfo[] }>('/invitations'),
-  invite: (email: string) => api.post('/invitations', { email }),
+  invite: (email: string, role: Role = 'admin') => api.post('/invitations', { email, role }),
   revokeInvitation: (uuid: string) => api.delete(`/invitations/${uuid}`),
   invitationStart: (token: string) =>
-    api.post<{ email: string; invited_by: string | null; user_uuid: string; kdf_defaults: KdfDefaults }>('/invitations/accept/start', { token }),
+    api.post<{ email: string; invited_by: string | null; role: Role; user_uuid: string; kdf_defaults: KdfDefaults }>('/invitations/accept/start', { token }),
   invitationAccept: (body: Record<string, unknown>) => api.post<MeResponse>('/invitations/accept', body),
 
   activity: (page = 1) => api.get<Paginated<ActivityEntry>>(`/activity?page=${page}&per_page=50`),
@@ -181,7 +204,7 @@ export const koffra = {
       if (page >= res.meta.last_page) return all
     }
   },
-  createItem: (body: { uuid: string; key_version: number; payload: Envelope; category_uuid: string | null; favorite: boolean }) =>
+  createItem: (body: { uuid: string; space_uuid: string | null; key_version: number; payload: Envelope; category_uuid: string | null; favorite: boolean }) =>
     api.post<{ data: ApiVaultItem }>('/vault-items', body),
   updateItem: (uuid: string, body: Record<string, unknown>) => api.patch<{ data: ApiVaultItem }>(`/vault-items/${uuid}`, body),
   trashItem: (uuid: string) => api.delete(`/vault-items/${uuid}`),
@@ -190,7 +213,7 @@ export const koffra = {
   purgeItems: (uuids: string[]) => api.post<{ deleted: number }>('/vault-items/purge', { uuids }),
 
   categories: () => api.get<{ data: ApiCategory[] }>('/categories'),
-  createCategory: (body: { uuid: string; key_version: number; name: Envelope; icon?: string }) => api.post('/categories', body),
+  createCategory: (body: { uuid: string; space_uuid: string | null; key_version: number; name: Envelope; icon?: string }) => api.post('/categories', body),
   updateCategory: (uuid: string, body: Record<string, unknown>) => api.patch(`/categories/${uuid}`, body),
   deleteCategory: (uuid: string) => api.delete(`/categories/${uuid}`),
 

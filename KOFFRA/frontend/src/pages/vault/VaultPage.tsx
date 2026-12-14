@@ -5,8 +5,20 @@ import { useFeedback } from '../../components/feedback'
 import { errorMessage, formatShortDate } from '../../components/format'
 import { Alert, EmptyState, IconButton, Spinner } from '../../components/ui'
 import { estimatePasswordStrength } from '../../crypto'
-import { useVault } from '../../features/vault/VaultProvider'
+import { useVault, type VaultCategory } from '../../features/vault/VaultProvider'
 import { DEFAULT_FILTER, filterEntries, ITEM_TYPES, type VaultEntry } from '../../features/vault/model'
+
+/** Emplacement affiché (admin) : tout, coffre commun, ou espace d'un collaborateur. */
+type SpaceFilter = 'all' | 'common' | string
+
+function inSpace(filter: SpaceFilter, space: string | null): boolean {
+  return filter === 'all' || (filter === 'common' ? space === null : space === filter)
+}
+
+/** Contexte transmis à l'éditeur : emplacement des nouvelles entrées (undefined = emplacement par défaut). */
+export interface VaultOutletContext {
+  targetSpace: string | null | undefined
+}
 
 /** Dossier sélectionné dans la colonne de gauche. */
 type FolderId = 'all' | 'favorites' | 'archived' | 'trash' | 'weak' | `cat:${string}`
@@ -31,7 +43,13 @@ function weakOrReused(entries: VaultEntry[]): Set<string> {
  */
 export function VaultPage() {
   const vault = useVault()
-  const { entries, categories, loading, error, unreadable } = vault
+  const { loading, error, unreadable, spaces } = vault
+  const [spaceFilter, setSpaceFilter] = useState<SpaceFilter>('all')
+  const showSpaces = spaces.length > 1
+  const entries = useMemo(() => vault.entries.filter((e) => inSpace(spaceFilter, e.spaceUuid)), [vault.entries, spaceFilter])
+  const categories = useMemo(() => vault.categories.filter((c) => inSpace(spaceFilter, c.spaceUuid)), [vault.categories, spaceFilter])
+  const targetSpace: string | null | undefined = !showSpaces ? undefined : spaceFilter === 'all' || spaceFilter === 'common' ? null : spaceFilter
+  const spaceName = (s: string | null) => spaces.find((x) => x.uuid === s)?.name
   const { uuid } = useParams()
   const { pathname } = useLocation()
   const [folder, setFolder] = useState<FolderId>('all')
@@ -79,10 +97,29 @@ export function VaultPage() {
     <div className={`notebook ${hasDetail ? 'has-detail' : ''}`}>
       {/* ---------------- Dossiers ---------------- */}
       <aside className="folders" aria-label="Dossiers">
+        {showSpaces ? (
+          <label className="space-switch">
+            <span>Afficher</span>
+            <select
+              value={spaceFilter}
+              onChange={(e) => {
+                setSpaceFilter(e.target.value)
+                setFolder('all')
+              }}
+            >
+              <option value="all">Tout le coffre</option>
+              {spaces.map((s) => (
+                <option key={s.uuid ?? 'common'} value={s.uuid ?? 'common'}>
+                  {s.uuid ? `Espace de ${s.name}${s.active ? '' : ' (désactivé)'}` : s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <FolderButton id="all" current={folder} onSelect={setFolder} icon={Inbox} label="Toutes les entrées" count={count(live)} />
         <FolderButton id="favorites" current={folder} onSelect={setFolder} icon={Star} label="Favoris" count={count((e) => live(e) && e.favorite)} />
         {toFix.size > 0 ? <FolderButton id="weak" current={folder} onSelect={setFolder} icon={ShieldAlert} label="À renforcer" count={toFix.size} tone="warning" /> : null}
-        <CategoryFolders current={folder} onSelect={setFolder} />
+        <CategoryFolders current={folder} onSelect={setFolder} categories={categories} target={targetSpace} label={(c) => (spaceFilter === 'all' && c.spaceUuid ? `${c.name} · ${spaceName(c.spaceUuid) ?? ''}` : c.name)} />
         <div className="folders-sep" />
         <FolderButton id="archived" current={folder} onSelect={setFolder} icon={Archive} label="Archives" count={count((e) => !e.deletedAt && !!e.archivedAt)} />
         <FolderButton id="trash" current={folder} onSelect={setFolder} icon={Trash2} label="Corbeille" count={count((e) => !!e.deletedAt)} />
@@ -127,7 +164,10 @@ export function VaultPage() {
                       {e.data.title}
                       {e.favorite ? <Star className="icon-sm star" aria-label="Favori" /> : null}
                     </strong>
-                    <small>{e.data.fields.username || e.data.fields.email || e.data.fields.company || type.label}</small>
+                    <small>
+                      {showSpaces && spaceFilter === 'all' && e.spaceUuid ? <span className="space-tag">{spaceName(e.spaceUuid)}</span> : null}
+                      {e.data.fields.username || e.data.fields.email || e.data.fields.company || type.label}
+                    </small>
                   </span>
                   <time dateTime={e.updatedAt}>{formatShortDate(e.updatedAt)}</time>
                 </Link>
@@ -140,7 +180,7 @@ export function VaultPage() {
       {/* ---------------- Entrée ouverte ---------------- */}
       <section className="note-view">
         {hasDetail ? (
-          <Outlet />
+          <Outlet context={{ targetSpace } satisfies VaultOutletContext} />
         ) : (
           <EmptyState icon={VaultIcon} title="Aucune entrée ouverte">
             Choisissez une entrée dans la liste, ou <Link to="/coffre/nouveau">créez-en une</Link>.
@@ -185,15 +225,28 @@ function FolderButton({
 }
 
 /** Catégories : création, renommage et suppression directement dans la colonne des dossiers. */
-function CategoryFolders({ current, onSelect }: { current: FolderId; onSelect: (id: FolderId) => void }) {
-  const { categories, entries, createCategory, renameCategory, deleteCategory } = useVault()
+function CategoryFolders({
+  current,
+  onSelect,
+  categories,
+  target,
+  label,
+}: {
+  current: FolderId
+  onSelect: (id: FolderId) => void
+  categories: VaultCategory[]
+  target: string | null | undefined
+  label: (c: VaultCategory) => string
+}) {
+  const { entries, createCategory, renameCategory, deleteCategory } = useVault()
   const { toast, confirm } = useFeedback()
   const [manage, setManage] = useState(false)
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')
   const [renaming, setRenaming] = useState<{ uuid: string; name: string } | null>(null)
 
-  const exists = (n: string, except?: string) => categories.some((c) => c.uuid !== except && c.name.toLowerCase() === n.trim().toLowerCase())
+  const exists = (n: string, except?: string, space: string | null | undefined = target) =>
+    categories.some((c) => c.uuid !== except && (space === undefined || c.spaceUuid === space) && c.name.toLowerCase() === n.trim().toLowerCase())
 
   async function add(e: FormEvent) {
     e.preventDefault()
@@ -201,7 +254,7 @@ function CategoryFolders({ current, onSelect }: { current: FolderId; onSelect: (
     if (!n) return setAdding(false)
     if (exists(n)) return toast('error', 'Cette catégorie existe déjà.')
     try {
-      await createCategory(n)
+      await createCategory(n, undefined, target)
       setName('')
       setAdding(false)
       toast('success', `Catégorie « ${n} » créée.`)
@@ -214,7 +267,7 @@ function CategoryFolders({ current, onSelect }: { current: FolderId; onSelect: (
     e.preventDefault()
     if (!renaming) return
     const n = renaming.name.trim()
-    if (!n || exists(n, renaming.uuid)) return toast('error', n ? 'Cette catégorie existe déjà.' : 'Saisissez un nom.')
+    if (!n || exists(n, renaming.uuid, categories.find((c) => c.uuid === renaming.uuid)?.spaceUuid)) return toast('error', n ? 'Cette catégorie existe déjà.' : 'Saisissez un nom.')
     try {
       await renameCategory(renaming.uuid, n)
       setRenaming(null)
@@ -245,7 +298,7 @@ function CategoryFolders({ current, onSelect }: { current: FolderId; onSelect: (
             current={current}
             onSelect={onSelect}
             icon={Folder}
-            label={c.name}
+            label={label(c)}
             count={entries.filter((e) => e.categoryUuid === c.uuid && !e.deletedAt && !e.archivedAt).length}
             actions={
               manage ? (

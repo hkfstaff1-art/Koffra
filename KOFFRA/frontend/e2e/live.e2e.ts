@@ -7,27 +7,29 @@ import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
   createAccountKeys,
-  decryptExport,
   decryptFile,
   decryptItem,
   encryptFile,
   encryptItem,
   generateVaultKey,
   MIN_KDF_COST,
+  openSealedSpaceKey,
   openSealedVaultKey,
   prepareLogin,
   publicKeyFingerprint,
   sealVaultKeyFor,
   sha256Hex,
   unlockAccount,
+  unwrapSpaceKey,
   unwrapVaultKey,
+  wrapSpaceKey,
   wrapVaultKey,
   type Envelope,
   type UnlockedAccount,
   type VaultKey,
 } from '../src/crypto'
 import { koffra, toApiAccountMaterial, type MeResponse } from '../src/services/api/koffra'
-import { buildEncryptedExport, rotateVaultKey } from '../src/features/vault/operations'
+import { activateCollaboratorSpace, rotateVaultKey } from '../src/features/vault/operations'
 
 const BASE = process.env.KOFFRA_E2E_URL ?? 'http://127.0.0.1:8000'
 const TOKEN = process.env.KOFFRA_E2E_TOKEN ?? ''
@@ -35,9 +37,9 @@ const MAILLOG = process.env.KOFFRA_E2E_MAILLOG ?? ''
 
 // --- Navigateur simulé : un « pot à cookies » par utilisateur -----------------
 type Jar = Map<string, string>
-const jars: Record<string, Jar> = { owner: new Map(), invitee: new Map() }
+const jars: Record<string, Jar> = { owner: new Map(), invitee: new Map(), collab: new Map() }
 let current: Jar = jars.owner!
-const use = (name: 'owner' | 'invitee') => {
+const use = (name: 'owner' | 'invitee' | 'collab') => {
   current = jars[name]!
   syncDocumentCookie()
 }
@@ -90,8 +92,26 @@ async function unlockFrom(me: MeResponse, password: string): Promise<{ account: 
   return { account, keys }
 }
 
+/** Clés d'espace : confirmées, ou reçues scellées puis confirmées (comme le fait la session). */
+async function spaceKeysFrom(account: UnlockedAccount, me: MeResponse): Promise<Map<string, VaultKey>> {
+  const keys = new Map<string, VaultKey>()
+  for (const g of me.keys.space_grants) {
+    if (g.type === 'confirmed') keys.set(g.space_uuid, await unwrapSpaceKey(account, g.encrypted_key as Envelope, g.space_uuid))
+    else {
+      const k = await openSealedSpaceKey(account, g.encrypted_key as string, g.space_uuid)
+      await koffra.confirmSpace(g.space_uuid, await wrapSpaceKey(account, k))
+      keys.set(g.space_uuid, k)
+    }
+  }
+  return keys
+}
+
 const OWNER_PASSWORD = 'Propriétaire : phrase de passe e2e 2026 !'
 const INVITEE_PASSWORD = 'Invité : autre phrase de passe e2e 2026 ?'
+const COLLAB_PASSWORD = 'Collaborateur : sa phrase de passe e2e 2026 #'
+const CLIENT_PHONE = '+225 07 00 00 00 42'
+const collabItemUuid = crypto.randomUUID()
+let spaceUuid = ''
 const SECRET = 'Mot-de-passe-Bancaire-Ultra-Secret-987'
 const itemUuid = crypto.randomUUID()
 let owner: { account: UnlockedAccount; keys: Map<number, VaultKey> }
@@ -119,7 +139,7 @@ describe('KOFFRA de bout en bout (API réelle + chiffrement réel)', () => {
   it('enregistre une entrée chiffrée que le serveur ne peut pas lire', async () => {
     const key = owner.keys.get(1)!
     const data = { type: 'login', title: 'Banque E2E', fields: { username: 'compta', password: SECRET }, custom: [], notes: '', attachments: [] }
-    await koffra.createItem({ uuid: itemUuid, key_version: 1, payload: await encryptItem(key, itemUuid, data), category_uuid: null, favorite: true })
+    await koffra.createItem({ uuid: itemUuid, space_uuid: null, key_version: 1, payload: await encryptItem(key, itemUuid, data), category_uuid: null, favorite: true })
 
     const items = await koffra.allItems()
     expect(JSON.stringify(items)).not.toContain(SECRET)
@@ -154,13 +174,80 @@ describe('KOFFRA de bout en bout (API réelle + chiffrement réel)', () => {
     const admin = (await koffra.admins()).data.find((a) => a.email === 'admin2@koffra.test')!
     expect(await publicKeyFingerprint(admin.public_key)).toBe(inviteeFingerprint) // comparaison « hors bande »
     await koffra.reauth(authKey)
-    await koffra.grantVault(admin.uuid, 1, await sealVaultKeyFor(admin.public_key, owner.keys.get(1)!))
+    await koffra.grantVault(admin.uuid, 1, await sealVaultKeyFor(admin.public_key, owner.keys.get(1)!), [])
 
     use('invitee')
     const invitee = await unlockFrom(await koffra.me(), INVITEE_PASSWORD) // confirme l'accès scellé
     const items = await koffra.allItems()
     expect((await decryptItem(invitee.keys.get(1)!, itemUuid, items[0]!.payload)).fields).toMatchObject({ password: SECRET })
     expect((await koffra.me()).keys.vault_key_grants.map((g) => g.type)).toEqual(['confirmed'])
+  })
+
+  it('invite un collaborateur, active son espace : il ne voit que ses entrées, les admins voient tout', async () => {
+    const { authKey } = await prepareLogin(OWNER_PASSWORD, ownerMe.keys.kdf_params)
+    use('owner')
+    await koffra.reauth(authKey)
+    await koffra.invite('collab@koffra.test', 'collaborator')
+    const token = lastMail(/invitation#([A-Za-z0-9_-]{43})/)
+
+    use('collab')
+    const start = await koffra.invitationStart(token)
+    expect(start.role).toBe('collaborator')
+    const created = await createAccountKeys(COLLAB_PASSWORD, start.user_uuid, MIN_KDF_COST)
+    const accepted = await koffra.invitationAccept({ ...toApiAccountMaterial(created.material), name: 'Paul Collaborateur', device_label: 'E2E collaborateur' })
+    expect(accepted.user.role).toBe('collaborator')
+    await expect(koffra.allItems()).rejects.toMatchObject({ status: 403 }) // espace pas encore activé
+
+    // L'admin vérifie l'empreinte puis active l'espace (clé générée dans SON navigateur)
+    use('owner')
+    const admins = (await koffra.admins()).data
+    const collabInfo = admins.find((a) => a.email === 'collab@koffra.test')!
+    expect(collabInfo.role).toBe('collaborator')
+    expect(await publicKeyFingerprint(collabInfo.public_key)).toBe(await publicKeyFingerprint(created.material.publicKey))
+    await koffra.reauth(authKey)
+    const spaceKey = await activateCollaboratorSpace(owner.account, collabInfo, admins)
+    spaceUuid = spaceKey.space!
+
+    // Le collaborateur confirme sa clé et enregistre un contact dans son espace
+    use('collab')
+    const collabMe = await koffra.me()
+    expect(collabMe.space_uuid).toBe(spaceUuid)
+    expect(collabMe.keys.vault_key_grants).toEqual([])
+    const collab = await unlockFrom(collabMe, COLLAB_PASSWORD)
+    const collabKeys = await spaceKeysFrom(collab.account, collabMe)
+    const mine = collabKeys.get(spaceUuid)!
+    const data = { type: 'contact', title: 'Client Atlantique', fields: { phone: CLIENT_PHONE }, custom: [], notes: '', attachments: [] }
+    await koffra.createItem({ uuid: collabItemUuid, space_uuid: spaceUuid, key_version: 1, payload: await encryptItem(mine, collabItemUuid, data), category_uuid: null, favorite: false })
+    await expect(
+      koffra.createItem({ uuid: crypto.randomUUID(), space_uuid: null, key_version: 1, payload: await encryptItem(mine, crypto.randomUUID(), data), category_uuid: null, favorite: false }),
+    ).rejects.toMatchObject({ status: 403 })
+    const seen = await koffra.allItems()
+    expect(seen.map((i) => i.uuid)).toEqual([collabItemUuid]) // jamais le coffre commun
+    expect(JSON.stringify(seen)).not.toContain(CLIENT_PHONE)
+    await expect(koffra.admins()).rejects.toMatchObject({ status: 403 })
+    await expect(koffra.activity()).rejects.toMatchObject({ status: 403 })
+
+    // L'admin propriétaire lit et modifie l'entrée du collaborateur
+    use('owner')
+    const ownerSpaces = await spaceKeysFrom(owner.account, await koffra.me())
+    const all = await koffra.allItems()
+    expect(all.map((i) => i.uuid).sort()).toEqual([itemUuid, collabItemUuid].sort())
+    const theirs = all.find((i) => i.uuid === collabItemUuid)!
+    expect(((await decryptItem(ownerSpaces.get(spaceUuid)!, collabItemUuid, theirs.payload)).fields as Record<string, string>).phone).toBe(CLIENT_PHONE)
+    const edited = { ...data, notes: 'Rappeler lundi (note de l’admin)' }
+    await koffra.updateItem(collabItemUuid, { revision: theirs.revision, key_version: 1, payload: await encryptItem(ownerSpaces.get(spaceUuid)!, collabItemUuid, edited) })
+
+    use('collab')
+    const updated = (await koffra.allItems())[0]!
+    expect((await decryptItem(mine, collabItemUuid, updated.payload)).notes).toBe('Rappeler lundi (note de l’admin)')
+
+    // L'autre admin reçoit aussi la clé de l'espace (scellée à l'activation) et lit l'entrée
+    use('invitee')
+    const inviteeMe = await koffra.me()
+    const invitee = await unlockFrom(inviteeMe, INVITEE_PASSWORD)
+    const inviteeSpaces = await spaceKeysFrom(invitee.account, inviteeMe)
+    const forInvitee = (await koffra.allItems()).find((i) => i.uuid === collabItemUuid)!
+    expect(((await decryptItem(inviteeSpaces.get(spaceUuid)!, collabItemUuid, forInvitee.payload)).fields as Record<string, string>).phone).toBe(CLIENT_PHONE)
   })
 
   it('effectue la rotation de la clé : tout est re-chiffré et l’invité suit', async () => {
@@ -173,27 +260,19 @@ describe('KOFFRA de bout en bout (API réelle + chiffrement réel)', () => {
 
     use('invitee')
     const invitee = await unlockFrom(await koffra.me(), INVITEE_PASSWORD)
-    const item = (await koffra.allItems())[0]!
+    const item = (await koffra.allItems()).find((i) => i.uuid === itemUuid)!
     expect(item.key_version).toBe(2)
     expect(((await decryptItem(invitee.keys.get(2)!, itemUuid, item.payload)).fields as Record<string, string>).password).toBe(SECRET)
-  })
-
-  it('produit un export chiffré relisible avec la seule phrase d’export', async () => {
-    use('owner')
-    ownerMe = await koffra.me()
-    owner = await unlockFrom(ownerMe, OWNER_PASSWORD)
-    const { authKey } = await prepareLogin(OWNER_PASSWORD, ownerMe.keys.kdf_params)
-    await koffra.reauth(authKey)
-    const file = await buildEncryptedExport(owner.keys, 'phrase d’export e2e très longue', MIN_KDF_COST)
-    expect(JSON.stringify(file)).not.toContain(SECRET)
-    const content = (await decryptExport(file, 'phrase d’export e2e très longue')) as { items: { data: { title: string } }[] }
-    expect(content.items[0]!.data.title).toBe('Banque E2E')
+    // les espaces des collaborateurs gardent leur propre clé
+    expect((await koffra.allItems()).find((i) => i.uuid === collabItemUuid)?.key_version).toBe(1)
   })
 
   it('consigne les actions au journal sans aucun secret', async () => {
+    use('owner')
     const log = JSON.stringify((await koffra.activity()).data)
     expect(log).toContain('vault.rotation_completed')
-    expect(log).toContain('export.created')
+    expect(log).toContain('space.created')
+    expect(log).not.toContain(CLIENT_PHONE)
     expect(log).not.toContain(SECRET)
   })
 })

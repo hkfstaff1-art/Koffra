@@ -7,6 +7,7 @@ function entry(partial: Partial<VaultEntry> & { title: string; fields?: Record<s
     uuid: crypto.randomUUID(),
     revision: 1,
     keyVersion: 1,
+    spaceUuid: null,
     categoryUuid: null,
     favorite: false,
     archivedAt: null,

@@ -112,6 +112,8 @@ export interface VaultEntry {
   uuid: string
   revision: number
   keyVersion: number
+  /** espace du collaborateur (null = coffre commun) */
+  spaceUuid: string | null
   categoryUuid: string | null
   favorite: boolean
   archivedAt: string | null

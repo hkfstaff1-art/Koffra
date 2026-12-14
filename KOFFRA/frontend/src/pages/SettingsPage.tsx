@@ -14,19 +14,20 @@ import { DemoDataSection } from '../features/vault/DemoData'
 import { RecoveryKeyNotice, StrengthMeter } from './auth/AuthLayout'
 
 const TABS = [
-  { to: 'compte', label: 'Mon compte', icon: UserCog },
-  { to: 'appareils', label: 'Appareils', icon: MonitorSmartphone },
-  { to: 'journal', label: 'Journal d’audit', icon: ScrollText },
+  { to: 'compte', label: 'Mon compte', icon: UserCog, admin: false },
+  { to: 'appareils', label: 'Appareils', icon: MonitorSmartphone, admin: false },
+  { to: 'journal', label: 'Journal d’audit', icon: ScrollText, admin: true },
 ]
 
 /** Écran Paramètres : un seul endroit, organisé en onglets. */
 export function SettingsLayout() {
+  const { isAdmin } = useSession()
   return (
     <div className="page settings">
       <header className="settings-head">
         <h1>Paramètres</h1>
         <nav className="tabs" aria-label="Rubriques des paramètres">
-          {TABS.map(({ to, label, icon: Icon }) => (
+          {TABS.filter((t) => isAdmin || !t.admin).map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to} className={({ isActive }) => `tab-link ${isActive ? 'active' : ''}`}>
               <Icon className="icon" aria-hidden />
               <span>{label}</span>
@@ -60,7 +61,7 @@ function Section({ icon: Icon, title, description, children }: { icon: typeof Lo
 
 /** Onglet « Mon compte » : mot de passe, clé de récupération, empreinte, verrouillage. */
 export function AccountSettings() {
-  const { me, account, autoLockMinutes, setAutoLockMinutes, refresh } = useSession()
+  const { me, account, isAdmin, autoLockMinutes, setAutoLockMinutes, refresh } = useSession()
   const { withReauth } = useReauth()
   const { toast, confirm } = useFeedback()
   const [fingerprint, setFingerprint] = useState('')
@@ -102,7 +103,7 @@ export function AccountSettings() {
           })
         }
       />
-      <VaultTools />
+      {isAdmin ? <VaultTools /> : null}
       </div>
 
       <div className="stack-lg">
@@ -137,7 +138,7 @@ export function AccountSettings() {
           </div>
         </Section>
 
-        <Section icon={Fingerprint} title="Mon empreinte de sécurité" description="À communiquer à un administrateur qui vous transmet l’accès au coffre.">
+        <Section icon={Fingerprint} title="Mon empreinte de sécurité" description="À communiquer à un administrateur qui vous transmet l’accès.">
           <p className="fingerprint">{fingerprint}</p>
         </Section>
       </div>

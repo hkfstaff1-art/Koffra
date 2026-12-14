@@ -28,12 +28,16 @@ wrapKey ──AEAD──► userKey (aléatoire, 32 o)          ◄──AEAD─
 userKey ──AEAD──► clé privée X25519 de l'utilisateur
 userKey ──AEAD──► vaultKey (accès « confirmé »)
 clé publique X25519 ──sealed box──► vaultKey (accès « en attente », invitation)
-vaultKey (versionnée) ──AEAD──► chaque entrée du coffre (+ clé de fichier des pièces jointes)
+vaultKey (versionnée) ──AEAD──► chaque entrée du coffre commun (+ clé de fichier des pièces jointes)
+userKey ──AEAD──► spaceKey (une par collaborateur ; détenue par le collaborateur ET chaque admin)
+clé publique X25519 ──sealed box──► spaceKey (UUID de l'espace + clé, à l'activation ou à l'ajout d'un admin)
+spaceKey ──AEAD──► chaque entrée / catégorie de l'espace du collaborateur
 ```
 
 - **Un seul mot de passe saisi**, deux usages séparés : le serveur reçoit `authKey`, dont on ne peut pas remonter à `wrapKey` (dérivations indépendantes d'une clé de 256 bits). Exigence « authentification distincte de la clé de déchiffrement » respectée.
 - **userKey** isole le mot de passe du reste : changer de mot de passe ou utiliser la clé de récupération ne ré-enveloppe que `userKey`.
 - **Coffre partagé** (décision validée) : une seule `vaultKey` par version, partagée par les admins (5 max). Chaque admin en possède une enveloppe.
+- **Espaces des collaborateurs** (décision du 2026-12-14) : rôle `collaborator`, sans limite de nombre. Chaque collaborateur a un espace chiffré par sa propre `spaceKey` (version unique 1). Il ne reçoit **jamais** la `vaultKey` : il ne peut lire ni le coffre commun ni l'espace d'un autre. Les admins détiennent toutes les `spaceKey`, ils voient et modifient donc tout. Le serveur applique en plus le même cloisonnement à chaque requête (`VaultService::scope`).
 
 ## 3. Formats
 Toute donnée chiffrée est une **enveloppe** : `{ v: 1, n: <nonce base64url>, c: <ciphertext+tag base64url> }`.
@@ -45,7 +49,10 @@ Les **données associées** lient chaque ciphertext à son contexte, ce qui emp�
 | userKey (récupération) | `koffra/v1/user-key/recovery/{userUuid}` |
 | clé privée | `koffra/v1/private-key/{userUuid}` |
 | vaultKey confirmée | `koffra/v1/vault-key/{userUuid}/{keyVersion}` |
-| entrée du coffre | `koffra/v1/item/{itemUuid}/{keyVersion}` |
+| entrée du coffre commun | `koffra/v1/item/{itemUuid}/{keyVersion}` |
+| spaceKey confirmée | `koffra/v1/space-key/{userUuid}/{spaceUuid}` |
+| entrée d'un espace | `koffra/v1/space/{spaceUuid}/item/{itemUuid}/1` |
+| catégorie d'un espace | `koffra/v1/space/{spaceUuid}/category/{categoryUuid}/1` |
 
 Encodage binaire → texte : base64url sans padding.
 
@@ -61,7 +68,8 @@ Encodage binaire → texte : base64url sans padding.
 4. **Changement de mot de passe** : nouveau sel, nouvelle `authKey`, nouvelle enveloppe de userKey. Rien d'autre n'est re-chiffré.
 5. **Récupération** : la clé de récupération (affichée une seule fois, 256 bits, groupes base32 + somme de contrôle) déchiffre userKey. L'utilisateur choisit un nouveau mot de passe (flux 4). Le serveur ne stocke qu'une empreinte et un vérificateur haché.
 6. **Rotation de la vaultKey** (ex. après révocation d'un admin) : nouvelle vaultKey v+1, toutes les entrées re-chiffrées côté client, nouvelles enveloppes pour les admins restants. Les anciennes versions sont supprimées une fois la migration terminée.
-7. **Verrouillage** : les clés n'existent qu'en mémoire JS. Le verrouillage (manuel, inactivité, fermeture) les efface (`memzero`). Rien n'est écrit dans localStorage, sessionStorage, IndexedDB ou le cache.
+7. **Espace d'un collaborateur** : invité avec le rôle collaborateur, il crée ses clés comme un admin. Un admin vérifie hors bande son empreinte, puis **son navigateur** génère la `spaceKey` : enveloppe confirmée pour lui-même, scellée pour le collaborateur et pour chaque autre admin (le serveur refuse si un destinataire manque). Chacun la confirme à sa prochaine ouverture. Quand un nouvel admin reçoit l'accès au coffre, il reçoit aussi toutes les `spaceKey` (exigé par le serveur). La rotation de la `vaultKey` ne concerne que le coffre commun.
+8. **Verrouillage** : les clés n'existent qu'en mémoire JS. Le verrouillage (manuel, inactivité, fermeture) les efface (`memzero`). Rien n'est écrit dans localStorage, sessionStorage, IndexedDB ou le cache.
 
 ## 6. Modèle de menace
 
@@ -78,7 +86,9 @@ Encodage binaire → texte : base64url sans padding.
 | Serveur compromis servant un JavaScript malveillant | ❌ | Limite connue de tout coffre web. Mesures : CSP stricte, SRI, intégrité du déploiement, audit |
 | Terminal compromis ou laissé déverrouillé | ❌ | Hors périmètre. Verrouillage automatique pour limiter le risque |
 | Perte du mot de passe **et** de la clé de récupération | ❌ | Données irrécupérables (assumé, documenté dans l'interface) |
-| Admin révoqué ayant déjà lu les données | ❌ | Tout ce qu'il a vu est compromis. La rotation protège seulement les données futures. |
+| Admin révoqué ayant déjà lu les données | ❌ | Tout ce qu'il a vu est compromis. La rotation protège seulement les données futures du coffre commun (les `spaceKey` ne sont pas renouvelées : son accès serveur est coupé, mais il connaissait ces clés). |
+| Collaborateur lisant le coffre commun ou un autre espace | ✅ | Il ne détient aucune de ces clés, et le serveur filtre chaque requête |
+| Serveur compromis ajoutant un faux destinataire à une spaceKey | ⚠️ partiel | Le collaborateur est vérifié par empreinte. Les autres admins viennent de la liste fournie par le serveur (même limite que pour la rotation) : un serveur compromis pourrait y glisser une fausse clé publique |
 
 ## 7. Limites assumées
 - JavaScript ne permet pas d'effacer de façon garantie toutes les copies en mémoire (chaînes immuables). On efface les tampons binaires.

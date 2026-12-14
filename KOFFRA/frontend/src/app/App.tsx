@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { FeedbackProvider } from '../components/feedback'
 import { InstallPrompt } from '../components/InstallPrompt'
@@ -63,10 +63,10 @@ function PrivateRoutes() {
               <Route path="compte" element={<AccountSettings />} />
               <Route path="appareils" element={<DevicesPage />} />
               <Route path="administrateurs" element={<Navigate to="/administrateurs" replace />} />
-              <Route path="journal" element={<ActivityPage />} />
+              <Route path="journal" element={<AdminOnly><ActivityPage /></AdminOnly>} />
               <Route path="sauvegarde" element={<Navigate to="/parametres/compte" replace />} />
             </Route>
-            <Route path="administrateurs" element={<div className="page"><AdminsPage /></div>} />
+            <Route path="administrateurs" element={<AdminOnly><div className="page"><AdminsPage /></div></AdminOnly>} />
             <Route path="journal" element={<Navigate to="/parametres/journal" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
@@ -74,6 +74,12 @@ function PrivateRoutes() {
       </VaultProvider>
     </ReauthProvider>
   )
+}
+
+/** Écrans réservés aux administrateurs (le serveur refuse de toute façon ces appels aux collaborateurs). */
+function AdminOnly({ children }: { children: ReactNode }) {
+  const { isAdmin } = useSession()
+  return isAdmin ? children : <Navigate to="/" replace />
 }
 
 function Gate() {

@@ -6,7 +6,7 @@ import { Alert, Button, PasswordInput, Spinner, TextInput } from '../../componen
 import { newPasswordSchema, rules, validate, type FieldErrors } from '../../components/validation'
 import { createAccountKeys, prepareLogin, publicKeyFingerprint, type CreatedAccount } from '../../crypto'
 import { deviceLabel, useSession } from '../../app/session'
-import { koffra, toApiAccountMaterial, type KdfDefaults } from '../../services/api/koffra'
+import { koffra, toApiAccountMaterial } from '../../services/api/koffra'
 import { AuthLayout, RecoveryKeyNotice, StrengthMeter } from './AuthLayout'
 
 const schema = newPasswordSchema({ name: rules.name })
@@ -16,7 +16,7 @@ export function InvitationPage() {
   const navigate = useNavigate()
   const { openSession } = useSession()
   const [token] = useState(() => window.location.hash.slice(1))
-  const [info, setInfo] = useState<{ email: string; invited_by: string | null; user_uuid: string; kdf_defaults: KdfDefaults } | null>(null)
+  const [info, setInfo] = useState<Awaited<ReturnType<typeof koffra.invitationStart>> | null>(null)
   const [values, setValues] = useState({ name: '', password: '', confirm: '' })
   const [errors, setErrors] = useState<FieldErrors<typeof values>>({})
   const [created, setCreated] = useState<CreatedAccount | null>(null)
@@ -69,7 +69,7 @@ export function InvitationPage() {
   return (
     <AuthLayout
       title="Rejoindre le coffre KOFFRA"
-      subtitle={info && !created ? <><strong>{info.invited_by ?? 'Un administrateur'}</strong> vous invite comme administrateur ({info.email}).</> : undefined}
+      subtitle={info && !created ? <><strong>{info.invited_by ?? 'Un administrateur'}</strong> vous invite comme {info.role === 'collaborator' ? 'collaborateur' : 'administrateur'} ({info.email}).</> : undefined}
       wide={!!created}
     >
       {error ? <Alert kind="error">{error}</Alert> : null}
@@ -77,7 +77,11 @@ export function InvitationPage() {
 
       {info && !created ? (
         <form onSubmit={submit} className="stack" noValidate>
-          <Alert kind="info">Les administrateurs ont tous les droits sur le coffre partagé.</Alert>
+          <Alert kind="info">
+            {info.role === 'collaborator'
+              ? 'Vous aurez votre propre espace sécurisé : vous ne verrez que ce que vous y ajoutez. Les administrateurs y ont aussi accès.'
+              : 'Les administrateurs ont tous les droits sur le coffre partagé.'}
+          </Alert>
           <TextInput label="Votre nom" icon={User} value={values.name} onChange={set('name')} error={errors.name} autoComplete="name" required />
           <PasswordInput label="Mot de passe" icon={Lock} value={values.password} onChange={set('password')} error={errors.password} hint="12 caractères minimum." autoComplete="new-password" required />
           <StrengthMeter password={values.password} />
@@ -95,7 +99,7 @@ export function InvitationPage() {
             <div>
               <strong>Empreinte de sécurité à communiquer par téléphone à {info?.invited_by ?? 'l’administrateur'}</strong>
               <p className="fingerprint">{fingerprint}</p>
-              <small>Il vérifiera qu’elle correspond avant de vous donner accès au coffre.</small>
+              <small>Il vérifiera qu’elle correspond avant d’activer votre accès.</small>
             </div>
           </div>
           <RecoveryKeyNotice recoveryKey={created.recoveryKey} onDone={finish} />

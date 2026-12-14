@@ -1,12 +1,13 @@
 import { ArrowLeft, Plus, Save, WandSparkles, X } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useOutletContext, useParams } from 'react-router'
 import { useFeedback } from '../../components/feedback'
 import { errorMessage } from '../../components/format'
 import { Alert, Button, Checkbox, EmptyState, Field, IconButton, PasswordInput, SelectField, TextArea, TextInput } from '../../components/ui'
 import { GeneratorModal } from '../../features/vault/GeneratorModal'
 import { ApiError } from '../../services/api/client'
 import { useVault } from '../../features/vault/VaultProvider'
+import type { VaultOutletContext } from './VaultPage'
 import { emptyItem, forbiddenDataWarnings, ITEM_TYPES, type ItemData, type ItemType } from '../../features/vault/model'
 
 export function ItemEditorPage() {
@@ -15,6 +16,10 @@ export function ItemEditorPage() {
   const vault = useVault()
   const { toast, confirm } = useFeedback()
   const existing = uuid ? (vault.entries.find((e) => e.uuid === uuid) ?? null) : null
+  const { targetSpace } = useOutletContext<VaultOutletContext | undefined>() ?? { targetSpace: undefined }
+  // L'emplacement d'une entrée existante ne change pas ; une nouvelle va dans l'emplacement affiché.
+  const space = existing ? existing.spaceUuid : targetSpace === undefined ? vault.defaultSpace : targetSpace
+  const spaceLabel = vault.spaces.length > 1 && space ? vault.spaces.find((s) => s.uuid === space)?.name : undefined
   const [data, setData] = useState<ItemData>(() => (existing ? structuredClone(existing.data) : emptyItem()))
   const [categoryUuid, setCategoryUuid] = useState<string | null>(existing?.categoryUuid ?? null)
   const [favorite, setFavorite] = useState(existing?.favorite ?? false)
@@ -70,7 +75,7 @@ export function ItemEditorPage() {
       // Les champs vides ne sont pas conservés
       const fields = Object.fromEntries(Object.entries(data.fields).filter(([, v]) => v.trim() !== ''))
       const custom = data.custom.filter((c) => c.label.trim() || c.value)
-      const saved = await vault.save({ existing, data: { ...data, title: data.title.trim(), fields, custom }, categoryUuid, favorite })
+      const saved = await vault.save({ existing, data: { ...data, title: data.title.trim(), fields, custom }, categoryUuid, favorite, spaceUuid: space })
       toast('success', existing ? 'Modifications enregistrées (chiffrées).' : 'Entrée ajoutée au coffre (chiffrée).')
       navigate(`/coffre/${saved.uuid}`)
     } catch (err) {
@@ -88,6 +93,7 @@ export function ItemEditorPage() {
         </Link>
         <h2 id="editor-title">{existing ? 'Modifier l’entrée' : 'Nouvelle entrée'}</h2>
       </header>
+      {spaceLabel ? <p className="muted small">Dans l’espace de {spaceLabel}</p> : null}
 
       {error ? <Alert kind="error">{error}</Alert> : null}
 
@@ -158,7 +164,7 @@ export function ItemEditorPage() {
 
         <SelectField label="Catégorie" value={categoryUuid ?? ''} onChange={(e) => setCategoryUuid(e.target.value || null)}>
           <option value="">Sans catégorie</option>
-          {vault.categories.map((c) => (
+          {vault.categories.filter((c) => c.spaceUuid === space).map((c) => (
             <option key={c.uuid} value={c.uuid}>
               {c.name}
             </option>

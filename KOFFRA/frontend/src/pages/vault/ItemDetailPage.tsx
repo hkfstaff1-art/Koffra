@@ -26,6 +26,7 @@ export function ItemDetailPage() {
   const type = ITEM_TYPES[entry.data.type]
   const TypeIcon = type.icon
   const category = vault.categories.find((c) => c.uuid === entry.categoryUuid)
+  const spaceName = vault.spaces.length > 1 && entry.spaceUuid ? vault.spaces.find((s) => s.uuid === entry.spaceUuid)?.name : undefined
   const reveal = CRITICAL_TYPES.has(entry.data.type) ? confirmPassword : undefined
 
   const act = async (name: string, fn: () => Promise<unknown>, success?: string) => {
@@ -67,6 +68,7 @@ export function ItemDetailPage() {
             <p className="eyebrow">
               {type.label}
               {category ? ` · ${category.name}` : ''}
+              {spaceName ? ` · Espace de ${spaceName}` : ''}
             </p>
             <h2 id="detail-title">
               {entry.data.title} {entry.favorite ? <Star className="icon star" aria-label="Favori" /> : null}

@@ -1,18 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   lockAccount,
+  openSealedSpaceKey,
   openSealedVaultKey,
   prepareLogin,
   unlockAccount,
+  unwrapSpaceKey,
   unwrapVaultKey,
   wipe,
+  wrapSpaceKey,
   wrapVaultKey,
   type Envelope,
   type UnlockedAccount,
   type VaultKey,
 } from '../crypto'
 import { ApiError, onUnauthorized } from '../services/api/client'
-import { koffra, type MeResponse } from '../services/api/koffra'
+import { koffra, type MeResponse, type Role } from '../services/api/koffra'
 
 /**
  * État de session KOFFRA.
@@ -27,8 +30,15 @@ interface SessionValue {
   me: MeResponse | null
   account: UnlockedAccount | null
   vaultKeys: ReadonlyMap<number, VaultKey>
+  /** clés des espaces de collaborateurs, par UUID d'espace (admin : tous ; collaborateur : le sien) */
+  spaceKeys: ReadonlyMap<string, VaultKey>
+  /** clé du coffre commun (admin) */
   currentKey: VaultKey | null
-  /** l'admin n'a pas encore reçu la clé du coffre */
+  role: Role
+  isAdmin: boolean
+  /** clé d'écriture par défaut : coffre commun (admin) ou espace personnel (collaborateur) */
+  defaultKey: VaultKey | null
+  /** accès pas encore transmis par un admin (clé du coffre ou de l'espace) */
   vaultPending: boolean
   autoLockMinutes: number
   setAutoLockMinutes: (m: number) => void
@@ -66,21 +76,50 @@ async function loadVaultKeys(account: UnlockedAccount, me: MeResponse): Promise<
   return keys
 }
 
+/** Déchiffre les clés d'espace ; confirme automatiquement celles reçues scellées. Une clé illisible est ignorée. */
+async function loadSpaceKeys(account: UnlockedAccount, me: MeResponse): Promise<Map<string, VaultKey>> {
+  const keys = new Map<string, VaultKey>()
+  const grants = me.keys.space_grants ?? []
+  for (const g of grants.filter((g) => g.type === 'confirmed')) {
+    try {
+      keys.set(g.space_uuid, await unwrapSpaceKey(account, g.encrypted_key as Envelope, g.space_uuid))
+    } catch {
+      /* enveloppe illisible : ignorée */
+    }
+  }
+  for (const g of grants.filter((g) => g.type === 'sealed' && !keys.has(g.space_uuid))) {
+    try {
+      const key = await openSealedSpaceKey(account, g.encrypted_key as string, g.space_uuid)
+      await koffra.confirmSpace(g.space_uuid, await wrapSpaceKey(account, key))
+      keys.set(g.space_uuid, key)
+    } catch {
+      /* accès scellé illisible : ignoré */
+    }
+  }
+  return keys
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>('loading')
   const [me, setMe] = useState<MeResponse | null>(null)
   const [account, setAccount] = useState<UnlockedAccount | null>(null)
   const [vaultKeys, setVaultKeys] = useState<Map<number, VaultKey>>(new Map())
+  const [spaceKeys, setSpaceKeys] = useState<Map<string, VaultKey>>(new Map())
   const [autoLockMinutes, setAutoLock] = useState(storedAutoLock)
-  const keysRef = useRef<{ account: UnlockedAccount | null; vaultKeys: Map<number, VaultKey> }>({ account: null, vaultKeys: new Map() })
+  const keysRef = useRef<{ account: UnlockedAccount | null; vaultKeys: Map<number, VaultKey>; spaceKeys: Map<string, VaultKey> }>({
+    account: null,
+    vaultKeys: new Map(),
+    spaceKeys: new Map(),
+  })
 
   const wipeKeys = useCallback(async () => {
-    const { account: a, vaultKeys: vk } = keysRef.current
+    const { account: a, vaultKeys: vk, spaceKeys: sk } = keysRef.current
     if (a) await lockAccount(a)
-    for (const k of vk.values()) k.key.fill(0)
-    keysRef.current = { account: null, vaultKeys: new Map() }
+    for (const k of [...vk.values(), ...sk.values()]) k.key.fill(0)
+    keysRef.current = { account: null, vaultKeys: new Map(), spaceKeys: new Map() }
     setAccount(null)
     setVaultKeys(new Map())
+    setSpaceKeys(new Map())
   }, [])
 
   const toAnonymous = useCallback(async () => {
@@ -103,10 +142,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [toAnonymous])
 
   const install = useCallback(async (m: MeResponse, acc: UnlockedAccount) => {
-    const keys = await loadVaultKeys(acc, m)
-    keysRef.current = { account: acc, vaultKeys: keys }
+    const keys = m.user.role === 'admin' ? await loadVaultKeys(acc, m) : new Map<number, VaultKey>()
+    const spaces = await loadSpaceKeys(acc, m)
+    keysRef.current = { account: acc, vaultKeys: keys, spaceKeys: spaces }
     setAccount(acc)
     setVaultKeys(keys)
+    setSpaceKeys(spaces)
     setMe(m)
     setPhase('unlocked')
   }, [])
@@ -194,14 +235,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<SessionValue>(() => {
     const currentVersion = me?.keys.current_vault_key_version ?? null
-    const currentKey = currentVersion !== null ? (vaultKeys.get(currentVersion) ?? null) : null
+    const role: Role = me?.user.role ?? 'admin'
+    const isAdmin = role === 'admin'
+    const currentKey = isAdmin && currentVersion !== null ? (vaultKeys.get(currentVersion) ?? null) : null
+    const defaultKey = isAdmin ? currentKey : me?.space_uuid ? (spaceKeys.get(me.space_uuid) ?? null) : null
     return {
       phase,
       me,
       account,
       vaultKeys,
+      spaceKeys,
       currentKey,
-      vaultPending: phase === 'unlocked' && currentKey === null,
+      role,
+      isAdmin,
+      defaultKey,
+      vaultPending: phase === 'unlocked' && defaultKey === null,
       autoLockMinutes,
       setAutoLockMinutes,
       openSession,
@@ -210,7 +258,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       logout,
       refresh,
     }
-  }, [phase, me, account, vaultKeys, autoLockMinutes, setAutoLockMinutes, openSession, unlock, lock, logout, refresh])
+  }, [phase, me, account, vaultKeys, spaceKeys, autoLockMinutes, setAutoLockMinutes, openSession, unlock, lock, logout, refresh])
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
 }

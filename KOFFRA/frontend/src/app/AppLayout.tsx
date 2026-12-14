@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useInstallApp } from '../components/InstallPrompt'
 import { Alert } from '../components/ui'
+import { ROLE_LABELS } from '../services/api/koffra'
 import { useSession } from './session'
 
 function initials(name: string | undefined): string {
@@ -13,16 +14,21 @@ function initials(name: string | undefined): string {
     .join('')
 }
 
-const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
+const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean; admin?: boolean }[] = [
   { to: '/', label: 'Tableau de bord', icon: LayoutDashboard, end: true },
   { to: '/coffre', label: 'Coffre', icon: LockKeyhole },
-  { to: '/administrateurs', label: 'Administrateurs', icon: Users },
+  { to: '/administrateurs', label: 'Utilisateurs', icon: Users, admin: true },
   { to: '/parametres', label: 'Paramètres', icon: Settings },
 ]
 
+/** Menu selon le rôle : le collaborateur voit « Mon espace » et pas la gestion des utilisateurs. */
+function navFor(isAdmin: boolean) {
+  return NAV.filter((n) => isAdmin || !n.admin).map((n) => (!isAdmin && n.to === '/coffre' ? { ...n, label: 'Mon espace' } : n))
+}
+
 /** Menu du compte (nom, verrouiller, se déconnecter). */
 function AccountMenu() {
-  const { me, lock, logout } = useSession()
+  const { me, role, lock, logout } = useSession()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -49,7 +55,7 @@ function AccountMenu() {
         </span>
         <span className="account-id">
           <strong>{me?.user.name}</strong>
-          <small>Administrateur</small>
+          <small>{ROLE_LABELS[role]}</small>
         </span>
         <ChevronDown className="icon-sm" aria-hidden />
       </button>
@@ -93,7 +99,7 @@ function GlobalSearch() {
 
 /** Structure : menu latéral (repliable sur mobile) + barre du haut + contenu. */
 export function AppLayout() {
-  const { lock, logout, vaultPending } = useSession()
+  const { lock, logout, vaultPending, isAdmin } = useSession()
   const { available: canInstall, install } = useInstallApp()
   const [drawer, setDrawer] = useState(false)
   const { pathname } = useLocation()
@@ -121,7 +127,7 @@ export function AppLayout() {
           </button>
         </div>
         <nav className="sidenav">
-          {NAV.map(({ to, label, icon: Icon, end }) => (
+          {navFor(isAdmin).map(({ to, label, icon: Icon, end }) => (
             <NavLink key={to} to={to} end={end} className={({ isActive }) => `sidenav-link ${isActive ? 'active' : ''}`}>
               <Icon className="icon" aria-hidden />
               <span>{label}</span>
@@ -160,8 +166,8 @@ export function AppLayout() {
         <main id="contenu" className="content" tabIndex={-1}>
           {vaultPending ? (
             <div className="content-pad">
-              <Alert kind="warning" title="Accès au coffre en attente">
-                Communiquez votre empreinte de sécurité (Paramètres → Mon compte) à un administrateur : il vous transmettra l’accès après vérification.
+              <Alert kind="warning" title={isAdmin ? 'Accès au coffre en attente' : 'Votre espace n’est pas encore activé'}>
+                Communiquez votre empreinte de sécurité (Paramètres → Mon compte) à un administrateur : il {isAdmin ? 'vous transmettra l’accès' : 'activera votre espace'} après vérification.
               </Alert>
             </div>
           ) : null}

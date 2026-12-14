@@ -15,10 +15,12 @@ import {
   fromB64,
   generateKdfParams,
   generateRecoveryKey,
+  generateSpaceKey,
   generateVaultKey,
   lockAccount,
   MIN_KDF_COST,
   open,
+  openSealedSpaceKey,
   openSealedVaultKey,
   parseRecoveryKey,
   prepareLogin,
@@ -27,10 +29,13 @@ import {
   recoverAccount,
   reencryptItem,
   seal,
+  sealSpaceKeyFor,
   sealVaultKeyFor,
   toB64,
   unlockAccount,
+  unwrapSpaceKey,
   unwrapVaultKey,
+  wrapSpaceKey,
   wrapVaultKey,
   type Envelope,
   type KdfParams,
@@ -393,6 +398,47 @@ describe('Coffre partagé', () => {
   it('refuse une version de clé invalide', async () => {
     await expectCryptoError(generateVaultKey(0), 'INVALID_FORMAT')
     await expectCryptoError(generateVaultKey(1.5), 'INVALID_FORMAT')
+  })
+})
+
+describe('Espaces des collaborateurs', () => {
+  const SPACE = 'a1b2c3d4-4444-4e5f-8a9b-dddddddddddd'
+  const OTHER_SPACE = 'a1b2c3d4-5555-4e5f-8a9b-eeeeeeeeeeee'
+
+  it('scelle la clé d’espace pour le collaborateur et un admin, liée à l’UUID de l’espace', async () => {
+    const admin = await createAccountKeys('pw-a', USER_A, FAST)
+    const collab = await createAccountKeys('pw-b', USER_B, FAST)
+    const sk = await generateSpaceKey(SPACE)
+
+    for (const who of [admin, collab]) {
+      const sealed = await sealSpaceKeyFor(who.material.publicKey, sk)
+      const received = await openSealedSpaceKey(who.account, sealed, SPACE)
+      expect(received.key).toEqual(sk.key)
+      // le serveur ne peut pas présenter cette clé comme celle d’un autre espace
+      await expectCryptoError(openSealedSpaceKey(who.account, sealed, OTHER_SPACE), 'KEY_MISMATCH')
+      const confirmed = await wrapSpaceKey(who.account, received)
+      expect((await unwrapSpaceKey(who.account, confirmed, SPACE)).key).toEqual(sk.key)
+      await expectCryptoError(unwrapSpaceKey(who.account, confirmed, OTHER_SPACE), 'DECRYPT_FAILED')
+    }
+    // scellée pour le collaborateur : illisible par un autre compte
+    const forCollab = await sealSpaceKeyFor(collab.material.publicKey, sk)
+    await expectCryptoError(openSealedSpaceKey(admin.account, forCollab, SPACE), 'DECRYPT_FAILED')
+  })
+
+  it('lie les entrées et catégories à leur espace : ni la clé commune ni un autre espace ne les lisent', async () => {
+    const sk = await generateSpaceKey(SPACE)
+    const env = await encryptItem(sk, ITEM, { title: 'Client', phone: '01' })
+    expect(await decryptItem(sk, ITEM, env)).toEqual({ title: 'Client', phone: '01' })
+    // même octets de clé mais présentée comme coffre commun ou autre espace → refus
+    await expectCryptoError(decryptItem({ version: 1, key: sk.key }, ITEM, env), 'DECRYPT_FAILED')
+    await expectCryptoError(decryptItem({ ...sk, space: OTHER_SPACE }, ITEM, env), 'DECRYPT_FAILED')
+    const cat = await encryptCategoryName(sk, ITEM, 'Prospects')
+    expect(await decryptCategoryName(sk, ITEM, cat)).toBe('Prospects')
+    await expectCryptoError(decryptCategoryName({ version: 1, key: sk.key }, ITEM, cat), 'DECRYPT_FAILED')
+  })
+
+  it('refuse un UUID d’espace invalide', async () => {
+    await expectCryptoError(generateSpaceKey('pas-un-uuid'), 'INVALID_FORMAT')
   })
 })
 
