@@ -21,10 +21,20 @@ class AppServiceProvider extends ServiceProvider
         $this->guardProductionConfiguration();
         $this->configureRateLimiting();
 
-        // Rôle unique « admin » : l'accès au coffre partagé exige un accès confirmé à la clé active.
+        // Rôle admin : gestion des comptes, journal, rotation.
+        Gate::define('admin', fn (User $user) => $user->isAdmin() && $user->isActive()
+            ? Response::allow()
+            : Response::deny('Action réservée aux administrateurs.'));
+
+        // Coffre commun : admin avec un accès confirmé à la clé active.
         Gate::define('access-vault', fn (User $user) => $this->app->make(VaultService::class)->canAccess($user)
             ? Response::allow()
             : Response::deny('Accès au coffre en attente : un administrateur doit vous le transmettre.'));
+
+        // Routes du coffre : admin (coffre commun) ou collaborateur (son espace). Le filtrage fin est fait par VaultService::scope.
+        Gate::define('use-vault', fn (User $user) => $this->app->make(VaultService::class)->canUse($user)
+            ? Response::allow()
+            : Response::deny('Accès en attente : un administrateur doit activer votre accès.'));
     }
 
     /** Refuse de démarrer en production avec une configuration dangereuse. */

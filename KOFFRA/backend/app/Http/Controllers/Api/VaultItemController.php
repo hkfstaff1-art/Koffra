@@ -7,6 +7,7 @@ use App\Http\Requests\Vault\StoreVaultItemRequest;
 use App\Http\Requests\Vault\UpdateVaultItemRequest;
 use App\Http\Resources\VaultItemResource;
 use App\Models\Category;
+use App\Models\Space;
 use App\Models\VaultItem;
 use App\Services\ActivityLogger;
 use App\Services\AttachmentStorage;
@@ -17,11 +18,13 @@ use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Entrées du coffre partagé. Le serveur ne manipule que du contenu chiffré ;
+ * Entrées du coffre (commun ou espace d'un collaborateur). Le serveur ne manipule que du contenu chiffré ;
  * la recherche et le filtrage par type/titre se font dans le navigateur après déchiffrement.
  */
 class VaultItemController extends Controller
 {
+    private const RELATIONS = ['category:id,uuid', 'space:id,uuid', 'attachments'];
+
     public function __construct(
         private readonly VaultService $vault,
         private readonly ActivityLogger $logger,
@@ -36,7 +39,7 @@ class VaultItemController extends Controller
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:500'],
         ]);
 
-        $query = VaultItem::with(['category:id,uuid', 'attachments'])->orderBy('id');
+        $query = $this->vault->scope(VaultItem::with(['category:id,uuid', 'space:id,uuid', 'attachments']), $request->user())->orderBy('id');
         match ($validated['trashed'] ?? 'without') {
             'only' => $query->onlyTrashed(),
             'with' => $query->withTrashed(),
@@ -46,20 +49,29 @@ class VaultItemController extends Controller
         return VaultItemResource::collection($query->paginate($validated['per_page'] ?? 200));
     }
 
-    public function show(string $uuid): VaultItemResource
+    public function show(Request $request, string $uuid): VaultItemResource
     {
-        return new VaultItemResource($this->find($uuid, withTrashed: true)->load(['category:id,uuid', 'attachments']));
+        return new VaultItemResource($this->find($request, $uuid, withTrashed: true)->load(self::RELATIONS));
     }
 
     public function store(StoreVaultItemRequest $request): JsonResponse
     {
         $data = $request->validated();
-        if (! $this->vault->isWritableVersion((int) $data['key_version'])) {
+        $space = $this->vault->writableSpace($request->user(), $data['space_uuid'] ?? null);
+        if ($space === false) {
+            return $this->forbiddenSpace();
+        }
+        if (! $this->vault->isWritableVersionFor($space, (int) $data['key_version'])) {
             return $this->staleKey();
+        }
+        $categoryId = $this->categoryId($request, $data['category_uuid'] ?? null, $space);
+        if ($categoryId === false) {
+            return $this->invalidCategory();
         }
 
         $item = new VaultItem([
-            'category_id' => $this->categoryId($data['category_uuid'] ?? null),
+            'category_id' => $categoryId,
+            'space_id' => $space?->id,
             'ciphertext' => $data['payload']['c'],
             'nonce' => $data['payload']['n'],
             'crypto_version' => $data['payload']['v'],
@@ -73,21 +85,21 @@ class VaultItemController extends Controller
 
         $this->logger->log('item.created', $request->user(), ['item' => $item->uuid]);
 
-        return (new VaultItemResource($item->load(['category:id,uuid', 'attachments'])))->response()->setStatusCode(201);
+        return (new VaultItemResource($item->load(self::RELATIONS)))->response()->setStatusCode(201);
     }
 
     public function update(UpdateVaultItemRequest $request, string $uuid): JsonResponse
     {
         $data = $request->validated();
 
-        if (isset($data['key_version']) && ! $this->vault->isWritableVersion((int) $data['key_version'])) {
-            return $this->staleKey();
-        }
-
         $result = DB::transaction(function () use ($uuid, $data, $request) {
-            $item = VaultItem::where('uuid', $uuid)->lockForUpdate()->first();
+            $item = $this->vault->scope(VaultItem::query(), $request->user())->where('uuid', $uuid)->lockForUpdate()->first();
             if ($item === null) {
                 return 404;
+            }
+            // L'espace d'une entrée ne change jamais : son contenu est lié à la clé de cet espace.
+            if (isset($data['key_version']) && ! $this->vault->isWritableVersionFor($item->space, (int) $data['key_version'])) {
+                return 410;
             }
             if ($item->revision !== (int) $data['revision']) {
                 return 409;
@@ -100,7 +112,11 @@ class VaultItemController extends Controller
                 $item->key_version = $data['key_version'];
             }
             if (array_key_exists('category_uuid', $data)) {
-                $item->category_id = $this->categoryId($data['category_uuid']);
+                $categoryId = $this->categoryId($request, $data['category_uuid'], $item->space);
+                if ($categoryId === false) {
+                    return 422;
+                }
+                $item->category_id = $categoryId;
             }
             if (array_key_exists('favorite', $data)) {
                 $item->favorite = $data['favorite'];
@@ -118,22 +134,28 @@ class VaultItemController extends Controller
         if ($result === 404) {
             return response()->json(['message' => 'Entrée introuvable.'], 404);
         }
+        if ($result === 410) {
+            return $this->staleKey();
+        }
+        if ($result === 422) {
+            return $this->invalidCategory();
+        }
         if ($result === 409) {
             return response()->json([
-                'message' => 'Cette entrée a été modifiée entre-temps par un autre administrateur. Rechargez-la avant de l’enregistrer.',
+                'message' => 'Cette entrée a été modifiée entre-temps par un autre utilisateur. Rechargez-la avant de l’enregistrer.',
                 'code' => 'revision_conflict',
             ], 409);
         }
 
         $this->logger->log('item.updated', $request->user(), ['item' => $uuid]);
 
-        return (new VaultItemResource($result->load(['category:id,uuid', 'attachments'])))->response();
+        return (new VaultItemResource($result->load(self::RELATIONS)))->response();
     }
 
     /** Mise à la corbeille (restaurable). */
     public function destroy(Request $request, string $uuid): JsonResponse
     {
-        $item = $this->find($uuid);
+        $item = $this->find($request, $uuid);
         $item->delete();
         $this->logger->log('item.trashed', $request->user(), ['item' => $uuid]);
 
@@ -142,17 +164,17 @@ class VaultItemController extends Controller
 
     public function restore(Request $request, string $uuid): JsonResponse
     {
-        $item = VaultItem::onlyTrashed()->where('uuid', $uuid)->firstOrFail();
+        $item = $this->vault->scope(VaultItem::onlyTrashed(), $request->user())->where('uuid', $uuid)->firstOrFail();
         $item->restore();
         $this->logger->log('item.restored', $request->user(), ['item' => $uuid]);
 
-        return (new VaultItemResource($item->load(['category:id,uuid', 'attachments'])))->response();
+        return (new VaultItemResource($item->load(self::RELATIONS)))->response();
     }
 
     /** Suppression définitive depuis la corbeille (réauthentification exigée). */
     public function forceDestroy(Request $request, string $uuid): JsonResponse
     {
-        $item = VaultItem::onlyTrashed()->where('uuid', $uuid)->firstOrFail();
+        $item = $this->vault->scope(VaultItem::onlyTrashed(), $request->user())->where('uuid', $uuid)->firstOrFail();
 
         DB::transaction(function () use ($item) {
             foreach ($item->attachments as $attachment) {
@@ -178,7 +200,7 @@ class VaultItemController extends Controller
             'uuids.*' => ['required', 'uuid', 'distinct'],
         ]);
 
-        $items = VaultItem::onlyTrashed()->with('attachments')->whereIn('uuid', $data['uuids'])->get();
+        $items = $this->vault->scope(VaultItem::onlyTrashed(), $request->user())->with('attachments')->whereIn('uuid', $data['uuids'])->get();
 
         DB::transaction(function () use ($items) {
             foreach ($items as $item) {
@@ -197,14 +219,31 @@ class VaultItemController extends Controller
         return response()->json(['deleted' => $items->count()]);
     }
 
-    private function find(string $uuid, bool $withTrashed = false): VaultItem
+    private function find(Request $request, string $uuid, bool $withTrashed = false): VaultItem
     {
-        return VaultItem::query()->when($withTrashed, fn ($q) => $q->withTrashed())->where('uuid', $uuid)->firstOrFail();
+        return $this->vault->scope(VaultItem::query(), $request->user())
+            ->when($withTrashed, fn ($q) => $q->withTrashed())->where('uuid', $uuid)->firstOrFail();
     }
 
-    private function categoryId(?string $uuid): ?int
+    /** Catégorie du même emplacement que l'entrée (false si elle appartient à un autre espace). */
+    private function categoryId(Request $request, ?string $uuid, ?Space $space): int|null|false
     {
-        return $uuid === null ? null : Category::where('uuid', $uuid)->value('id');
+        if ($uuid === null) {
+            return null;
+        }
+        $category = $this->vault->scope(Category::query(), $request->user())->where('uuid', $uuid)->first();
+
+        return $category !== null && $category->space_id === $space?->id ? $category->id : false;
+    }
+
+    private function forbiddenSpace(): JsonResponse
+    {
+        return response()->json(['message' => 'Vous ne pouvez pas enregistrer d’entrée à cet endroit.', 'code' => 'forbidden_space'], 403);
+    }
+
+    private function invalidCategory(): JsonResponse
+    {
+        return response()->json(['message' => 'Catégorie invalide pour cet espace.', 'code' => 'invalid_category'], 422);
     }
 
     private function staleKey(): JsonResponse

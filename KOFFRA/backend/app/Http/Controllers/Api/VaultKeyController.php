@@ -60,7 +60,7 @@ class VaultKeyController extends Controller
             }
 
             // Tous les autres admins actifs ayant accès doivent recevoir la nouvelle clé.
-            $expected = User::where('status', User::STATUS_ACTIVE)->where('id', '!=', $user->id)
+            $expected = User::where('status', User::STATUS_ACTIVE)->where('role', User::ROLE_ADMIN)->where('id', '!=', $user->id)
                 ->whereHas('vaultKeyGrants', fn ($q) => $q->where('key_version', $current->version))
                 ->pluck('id', 'uuid');
             $provided = collect($data['sealed_grants'])->pluck('sealed_key', 'user_uuid');
@@ -135,8 +135,8 @@ class VaultKeyController extends Controller
     {
         $key = VaultKey::where('version', $version)->where('status', VaultKey::STATUS_ROTATING)->firstOrFail();
 
-        $used = VaultItem::withTrashed()->where('key_version', $version)->exists()
-            || Category::where('key_version', $version)->exists();
+        $used = VaultItem::withTrashed()->whereNull('space_id')->where('key_version', $version)->exists()
+            || Category::whereNull('space_id')->where('key_version', $version)->exists();
         if ($used) {
             return response()->json(['message' => 'Des données utilisent déjà la nouvelle clé : terminez la rotation.', 'code' => 'rotation_refused'], 422);
         }
@@ -150,8 +150,9 @@ class VaultKeyController extends Controller
     private function remaining(int $version): array
     {
         return [
-            'items' => VaultItem::withTrashed()->where('key_version', '<', $version)->count(),
-            'categories' => Category::where('key_version', '<', $version)->count(),
+            // Seul le coffre commun est concerné : les espaces ont leur propre clé.
+            'items' => VaultItem::withTrashed()->whereNull('space_id')->where('key_version', '<', $version)->count(),
+            'categories' => Category::whereNull('space_id')->where('key_version', '<', $version)->count(),
         ];
     }
 }

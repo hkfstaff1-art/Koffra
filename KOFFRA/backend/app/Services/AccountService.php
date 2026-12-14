@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Invitation;
 use App\Models\RecoveryRecord;
+use App\Models\SpaceKeyGrant;
 use App\Models\User;
 use App\Models\VaultKey;
 use App\Models\VaultKeyGrant;
@@ -49,8 +50,9 @@ class AccountService
 
     public function countSeats(): int
     {
-        $active = User::where('status', User::STATUS_ACTIVE)->count();
-        $pending = Invitation::whereNull('accepted_at')->whereNull('revoked_at')->where('expires_at', '>', now())->count();
+        // Seuls les admins sont limités ; les collaborateurs ne comptent pas.
+        $active = User::where('status', User::STATUS_ACTIVE)->where('role', User::ROLE_ADMIN)->count();
+        $pending = Invitation::where('role', User::ROLE_ADMIN)->whereNull('accepted_at')->whereNull('revoked_at')->where('expires_at', '>', now())->count();
 
         return $active + $pending;
     }
@@ -61,7 +63,7 @@ class AccountService
     }
 
     /** Crée un compte à partir du matériel généré par le navigateur. */
-    public function createUser(array $data, ?User $inviter = null): User
+    public function createUser(array $data, ?User $inviter = null, string $role = User::ROLE_ADMIN): User
     {
         $user = new User([
             'name' => $data['name'],
@@ -74,6 +76,7 @@ class AccountService
             'encrypted_private_key' => $data['encrypted_private_key'],
             'invited_by' => $inviter?->id,
         ]);
+        $user->role = $role;
         // UUID attribué avant la génération des clés (il figure dans les données associées)
         $user->uuid = $data['uuid'];
         $user->save();
@@ -123,6 +126,13 @@ class AccountService
                     'key_version' => $g->key_version,
                     'type' => $g->type,
                     'encrypted_key' => $g->type === VaultKeyGrant::TYPE_CONFIRMED ? json_decode($g->encrypted_key, true) : $g->encrypted_key,
+                ])->all(),
+            'space_grants' => $user->spaceKeyGrants()->with('space.owner:id,uuid,name,status')->orderBy('id')->get()
+                ->map(fn (SpaceKeyGrant $g) => [
+                    'space_uuid' => $g->space->uuid,
+                    'owner' => ['uuid' => $g->space->owner->uuid, 'name' => $g->space->owner->name, 'status' => $g->space->owner->status],
+                    'type' => $g->type,
+                    'encrypted_key' => $g->type === SpaceKeyGrant::TYPE_CONFIRMED ? json_decode($g->encrypted_key, true) : $g->encrypted_key,
                 ])->all(),
         ];
     }

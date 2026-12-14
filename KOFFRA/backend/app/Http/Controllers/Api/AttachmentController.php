@@ -7,6 +7,7 @@ use App\Models\Attachment;
 use App\Models\VaultItem;
 use App\Services\ActivityLogger;
 use App\Services\AttachmentStorage;
+use App\Services\VaultService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -21,11 +22,12 @@ class AttachmentController extends Controller
     public function __construct(
         private readonly AttachmentStorage $storage,
         private readonly ActivityLogger $logger,
+        private readonly VaultService $vault,
     ) {}
 
     public function store(Request $request, string $itemUuid): JsonResponse
     {
-        $item = VaultItem::where('uuid', $itemUuid)->firstOrFail();
+        $item = $this->vault->scope(VaultItem::query(), $request->user())->where('uuid', $itemUuid)->firstOrFail();
         $maxKb = (int) ceil(config('koffra.attachments.max_bytes') / 1024);
 
         $data = $request->validate([
@@ -75,9 +77,9 @@ class AttachmentController extends Controller
     }
 
     /** Téléchargement du blob chiffré (le navigateur le déchiffre). */
-    public function show(string $uuid): Response
+    public function show(Request $request, string $uuid): Response
     {
-        $attachment = Attachment::where('uuid', $uuid)->firstOrFail();
+        $attachment = $this->visible($request, $uuid);
         $contents = $this->storage->get($attachment->storage_key);
         abort_if($contents === null, 404);
 
@@ -91,11 +93,21 @@ class AttachmentController extends Controller
 
     public function destroy(Request $request, string $uuid): JsonResponse
     {
-        $attachment = Attachment::with('item')->where('uuid', $uuid)->firstOrFail();
+        $attachment = $this->visible($request, $uuid);
         $this->storage->delete($attachment->storage_key);
         $attachment->delete();
         $this->logger->log('attachment.deleted', $request->user(), ['attachment' => $uuid]);
 
         return response()->json(['message' => 'Pièce jointe supprimée.']);
+    }
+
+    /** Pièce jointe d'une entrée visible par l'utilisateur (corbeille comprise). */
+    private function visible(Request $request, string $uuid): Attachment
+    {
+        $attachment = Attachment::where('uuid', $uuid)->firstOrFail();
+        $visible = $this->vault->scope(VaultItem::withTrashed(), $request->user())->whereKey($attachment->vault_item_id)->exists();
+        abort_unless($visible, 404);
+
+        return $attachment;
     }
 }

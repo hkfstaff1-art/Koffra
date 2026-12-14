@@ -45,11 +45,13 @@ class AuthSessionService
                 'name' => $user->name,
                 'email' => $user->email,
                 'status' => $user->status,
+                'role' => $user->role,
                 'last_login_at' => $user->last_login_at?->toIso8601String(),
                 'created_at' => $user->created_at?->toIso8601String(),
             ],
             'device' => $device ? ['uuid' => $device->uuid, 'label' => $device->device_label] : null,
             'keys' => $this->accounts->keyMaterial($user),
+            'space_uuid' => $user->space?->uuid,
             'limits' => [
                 'max_accounts' => (int) config('koffra.max_accounts'),
                 'used_seats' => $this->accounts->countSeats(),

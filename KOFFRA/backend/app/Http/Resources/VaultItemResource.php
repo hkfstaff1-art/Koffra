@@ -14,6 +14,7 @@ class VaultItemResource extends JsonResource
     {
         return [
             'uuid' => $this->uuid,
+            'space_uuid' => $this->space?->uuid,
             'category_uuid' => $this->category?->uuid,
             'payload' => ['v' => $this->crypto_version, 'n' => $this->nonce, 'c' => $this->ciphertext],
             'key_version' => $this->key_version,

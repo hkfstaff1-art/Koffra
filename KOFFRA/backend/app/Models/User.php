@@ -9,14 +9,17 @@ use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
 /**
- * Compte administrateur KOFFRA (rôle unique : admin, 5 comptes max).
+ * Compte KOFFRA. Rôles : admin (coffre commun + tous les espaces, 5 comptes max)
+ * et collaborator (uniquement son espace personnel, sans limite de nombre).
  *
  * @property string $uuid
  * @property string $status
+ * @property string $role
  */
 #[Fillable(['name', 'email', 'password', 'kdf_params', 'encrypted_user_key', 'public_key', 'encrypted_private_key', 'invited_by', 'email_verified_at'])]
 #[Hidden(['id', 'password', 'kdf_params', 'encrypted_user_key', 'encrypted_private_key', 'invited_by'])]
@@ -29,8 +32,15 @@ class User extends Authenticatable
 
     public const STATUS_DISABLED = 'disabled';
 
+    public const ROLE_ADMIN = 'admin';
+
+    public const ROLE_COLLABORATOR = 'collaborator';
+
+    public const ROLES = [self::ROLE_ADMIN, self::ROLE_COLLABORATOR];
+
     protected $attributes = [
         'status' => self::STATUS_ACTIVE,
+        'role' => self::ROLE_ADMIN,
     ];
 
     protected function casts(): array
@@ -49,6 +59,11 @@ class User extends Authenticatable
     public function isActive(): bool
     {
         return $this->status === self::STATUS_ACTIVE;
+    }
+
+    public function isAdmin(): bool
+    {
+        return $this->role === self::ROLE_ADMIN;
     }
 
     /** Le mot de passe de session Laravel n'est jamais utilisé : l'authentification passe par l'authKey. */
@@ -70,6 +85,17 @@ class User extends Authenticatable
     public function vaultKeyGrants(): HasMany
     {
         return $this->hasMany(VaultKeyGrant::class);
+    }
+
+    public function spaceKeyGrants(): HasMany
+    {
+        return $this->hasMany(SpaceKeyGrant::class);
+    }
+
+    /** Espace personnel (collaborateur uniquement). */
+    public function space(): HasOne
+    {
+        return $this->hasOne(Space::class, 'owner_id');
     }
 
     public function recoveryRecords(): HasMany

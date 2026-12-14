@@ -11,6 +11,9 @@ trait KeyMaterialRules
     /** base64url sans padding */
     protected const B64 = 'regex:/^[A-Za-z0-9_-]+$/';
 
+    /** sealed box de 48 octets (UUID de l'espace + clé) → 96 octets → 128 caractères */
+    protected const SEALED_SPACE_KEY_CHARS = 128;
+
     /** 32 octets → 43 caractères base64url */
     protected function keyRules(): array
     {

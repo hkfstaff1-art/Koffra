@@ -15,6 +15,7 @@ class InvitationMail extends Mailable
         public readonly string $inviterName,
         public readonly string $acceptUrl,
         public readonly int $ttlHours,
+        public readonly string $role = 'admin',
     ) {}
 
     public function envelope(): Envelope

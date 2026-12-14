@@ -13,6 +13,7 @@ class CategoryResource extends JsonResource
     {
         return [
             'uuid' => $this->uuid,
+            'space_uuid' => $this->space?->uuid,
             'name' => ['v' => $this->crypto_version, 'n' => $this->name_nonce, 'c' => $this->name_ciphertext],
             'key_version' => $this->key_version,
             'icon' => $this->icon,

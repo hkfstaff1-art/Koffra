@@ -9,6 +9,7 @@ use App\Models\Category;
 use App\Models\VaultItem;
 use App\Models\VaultKey;
 use App\Services\ActivityLogger;
+use App\Services\VaultService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -19,12 +20,15 @@ use Illuminate\Http\Request;
  */
 class ExportController extends Controller
 {
-    public function __construct(private readonly ActivityLogger $logger) {}
+    public function __construct(
+        private readonly ActivityLogger $logger,
+        private readonly VaultService $vault,
+    ) {}
 
     public function store(Request $request): JsonResponse
     {
-        $items = VaultItem::with(['category:id,uuid', 'attachments'])->orderBy('id')->get();
-        $categories = Category::orderBy('sort_order')->get();
+        $items = $this->vault->scope(VaultItem::with(['category:id,uuid', 'space:id,uuid', 'attachments']), $request->user())->orderBy('id')->get();
+        $categories = $this->vault->scope(Category::with('space:id,uuid'), $request->user())->orderBy('sort_order')->get();
 
         $request->session()->forget('reauth_at');
         $this->logger->log('export.created', $request->user(), ['items' => $items->count()]);

@@ -20,9 +20,9 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 
 /**
- * Invitation d'administrateurs (5 comptes max, invitations en cours comprises).
- * L'invité crée ses propres clés ; il n'accède au coffre qu'après que l'invitant
- * a vérifié hors bande son empreinte et lui a scellé la clé du coffre.
+ * Invitation de comptes : admins (5 max, invitations en cours comprises) ou collaborateurs (sans limite).
+ * L'invité crée ses propres clés ; il n'accède au coffre (admin) ou à son espace (collaborateur)
+ * qu'après qu'un admin a vérifié hors bande son empreinte et lui a scellé la clé correspondante.
  */
 class InvitationController extends Controller
 {
@@ -41,6 +41,7 @@ class InvitationController extends Controller
             ->map(fn (Invitation $i) => [
                 'uuid' => $i->uuid,
                 'email' => $i->email,
+                'role' => $i->role,
                 'invited_by' => $i->inviter?->name,
                 'expires_at' => $i->expires_at->toIso8601String(),
                 'created_at' => $i->created_at->toIso8601String(),
@@ -52,15 +53,16 @@ class InvitationController extends Controller
     public function store(InvitationStoreRequest $request): JsonResponse
     {
         $email = mb_strtolower($request->validated('email'));
+        $role = $request->validated('role') ?? User::ROLE_ADMIN;
 
         if (User::where('email', $email)->exists()) {
             return response()->json(['message' => 'Un compte existe déjà avec cette adresse.', 'code' => 'email_taken'], 422);
         }
 
-        $result = DB::transaction(function () use ($email, $request) {
-            // Verrou sur les comptes pour un contrôle fiable du plafond.
+        $result = DB::transaction(function () use ($email, $role, $request) {
+            // Verrou sur les comptes pour un contrôle fiable du plafond (admins uniquement).
             User::lockForUpdate()->count();
-            if (! $this->accounts->hasFreeSeat()) {
+            if ($role === User::ROLE_ADMIN && ! $this->accounts->hasFreeSeat()) {
                 return null;
             }
 
@@ -69,6 +71,7 @@ class InvitationController extends Controller
             $token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
             $invitation = Invitation::create([
                 'email' => $email,
+                'role' => $role,
                 'token_hash' => hash('sha256', $token),
                 'invited_by' => $request->user()->id,
                 'expires_at' => now()->addHours((int) config('koffra.invitation_ttl_hours')),
@@ -87,12 +90,12 @@ class InvitationController extends Controller
         [$invitation, $token] = $result;
         // Jeton dans le fragment (#) : jamais envoyé au serveur ni dans les journaux HTTP.
         $url = rtrim((string) config('app.frontend_url'), '/').'/invitation#'.$token;
-        Mail::to($email)->send(new InvitationMail($request->user()->name, $url, (int) config('koffra.invitation_ttl_hours')));
+        Mail::to($email)->send(new InvitationMail($request->user()->name, $url, (int) config('koffra.invitation_ttl_hours'), $role));
 
         $request->session()->forget('reauth_at');
-        $this->logger->log('admin.invited', $request->user(), ['email' => $email]);
+        $this->logger->log('admin.invited', $request->user(), ['email' => $email, 'role' => $role]);
 
-        return response()->json(['uuid' => $invitation->uuid, 'email' => $email, 'expires_at' => $invitation->expires_at->toIso8601String()], 201);
+        return response()->json(['uuid' => $invitation->uuid, 'email' => $email, 'role' => $role, 'expires_at' => $invitation->expires_at->toIso8601String()], 201);
     }
 
     public function destroy(Request $request, string $uuid): JsonResponse
@@ -118,6 +121,7 @@ class InvitationController extends Controller
         return response()->json([
             'email' => $invitation->email,
             'invited_by' => $invitation->inviter?->name,
+            'role' => $invitation->role,
             'user_uuid' => $userUuid,
             'kdf_defaults' => ['ops' => (int) config('koffra.kdf.default_ops'), 'mem' => (int) config('koffra.kdf.default_mem')],
         ]);
@@ -142,7 +146,7 @@ class InvitationController extends Controller
                 ...$data,
                 'uuid' => $invite['user_uuid'],
                 'email' => $invitation->email,
-            ], $invitation->inviter);
+            ], $invitation->inviter, $invitation->role);
 
             $invitation->forceFill(['accepted_at' => now(), 'user_id' => $user->id])->save();
 

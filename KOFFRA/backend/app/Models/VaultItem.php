@@ -16,9 +16,9 @@ class VaultItem extends Model
     /** @use HasFactory<VaultItemFactory> */
     use HasFactory, HasPublicUuid, SoftDeletes;
 
-    protected $fillable = ['category_id', 'ciphertext', 'nonce', 'crypto_version', 'key_version', 'favorite', 'archived_at', 'created_by', 'updated_by'];
+    protected $fillable = ['category_id', 'space_id', 'ciphertext', 'nonce', 'crypto_version', 'key_version', 'favorite', 'archived_at', 'created_by', 'updated_by'];
 
-    protected $hidden = ['id', 'category_id', 'created_by', 'updated_by'];
+    protected $hidden = ['id', 'category_id', 'space_id', 'created_by', 'updated_by'];
 
     protected $attributes = [
         'revision' => 1,
@@ -39,6 +39,11 @@ class VaultItem extends Model
     public function category(): BelongsTo
     {
         return $this->belongsTo(Category::class);
+    }
+
+    public function space(): BelongsTo
+    {
+        return $this->belongsTo(Space::class);
     }
 
     public function attachments(): HasMany

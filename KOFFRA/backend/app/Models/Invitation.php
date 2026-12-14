@@ -6,12 +6,12 @@ use App\Models\Concerns\HasPublicUuid;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-/** Invitation d'un administrateur supplémentaire par un administrateur existant. */
+/** Invitation d'un compte (admin ou collaborateur) par un administrateur existant. */
 class Invitation extends Model
 {
     use HasPublicUuid;
 
-    protected $fillable = ['email', 'token_hash', 'invited_by', 'expires_at'];
+    protected $fillable = ['email', 'role', 'token_hash', 'invited_by', 'expires_at'];
 
     protected $hidden = ['id', 'token_hash', 'invited_by', 'user_id'];
 

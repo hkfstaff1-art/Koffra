@@ -13,6 +13,8 @@ class StoreVaultItemRequest extends ApiRequest
         return [
             // UUID généré par le navigateur : il figure dans les données associées du chiffrement
             'uuid' => ['required', 'uuid', 'unique:vault_items,uuid'],
+            // Espace cible : absent/null = coffre commun (admin uniquement)
+            'space_uuid' => ['sometimes', 'nullable', 'uuid'],
             'category_uuid' => ['nullable', 'uuid', 'exists:categories,uuid'],
             'key_version' => ['required', 'integer', 'min:1'],
             'favorite' => ['sometimes', 'boolean'],

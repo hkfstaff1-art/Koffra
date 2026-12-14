@@ -12,6 +12,7 @@ class CategoryRequest extends ApiRequest
 
         return [
             'uuid' => $creating ? ['required', 'uuid', 'unique:categories,uuid'] : ['prohibited'],
+            'space_uuid' => $creating ? ['sometimes', 'nullable', 'uuid'] : ['prohibited'],
             'key_version' => [$creating ? 'required' : 'required_with:name', 'integer', 'min:1'],
             'icon' => ['sometimes', 'nullable', 'string', 'max:40', 'regex:/^[a-z0-9-]+$/'],
             'sort_order' => ['sometimes', 'integer', 'min:0', 'max:10000'],

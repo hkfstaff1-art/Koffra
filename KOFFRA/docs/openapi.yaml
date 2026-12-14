@@ -257,19 +257,30 @@ paths:
     post:
       summary: '[reauth] Scelle la clé du coffre pour la clé publique d''un admin (après vérification hors bande de l''empreinte)'
       parameters: [{ name: uuid, in: path, required: true, schema: { type: string, format: uuid } }]
-      requestBody: { content: { application/json: { schema: { type: object, properties: { key_version: { type: integer }, sealed_key: { type: string, pattern: '^[A-Za-z0-9_-]{112}$' } } } } } }
-      responses: { '201': { description: OK } }
+      requestBody: { content: { application/json: { schema: { type: object, properties: { key_version: { type: integer }, sealed_key: { type: string, pattern: '^[A-Za-z0-9_-]{112}$' }, space_grants: { type: array, description: 'Clé de CHAQUE espace de collaborateur, scellée pour le nouvel admin', items: { type: object, properties: { space_uuid: { type: string, format: uuid }, sealed_key: { type: string, pattern: '^[A-Za-z0-9_-]{128}$' } } } } } } } } }
+      responses: { '201': { description: OK }, '422': { description: invalid_target | space_grants_mismatch } }
+  /admins/{uuid}/space:
+    post:
+      summary: '[reauth, admin avec la clé commune] Active l''espace d''un collaborateur : clé d''espace générée par le navigateur, scellée pour le collaborateur et chaque autre admin'
+      parameters: [{ name: uuid, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { space_uuid: { type: string, format: uuid }, own_grant: { $ref: '#/components/schemas/Envelope' }, sealed_grants: { type: array, items: { type: object, properties: { user_uuid: { type: string, format: uuid }, sealed_key: { type: string, pattern: '^[A-Za-z0-9_-]{128}$' } } } } } } } } }
+      responses: { '201': { description: OK }, '422': { description: invalid_target | space_refused } }
   /vault-grants/confirm:
     post:
       summary: Confirme mon accès scellé en le ré-enveloppant avec ma userKey
       requestBody: { content: { application/json: { schema: { type: object, properties: { key_version: { type: integer }, encrypted_key: { $ref: '#/components/schemas/Envelope' } } } } } }
       responses: { '200': { description: OK }, '422': { description: no_pending_grant } }
+  /space-grants/confirm:
+    post:
+      summary: Confirme ma clé d''espace reçue scellée en la ré-enveloppant avec ma userKey
+      requestBody: { content: { application/json: { schema: { type: object, properties: { space_uuid: { type: string, format: uuid }, encrypted_key: { $ref: '#/components/schemas/Envelope' } } } } } }
+      responses: { '200': { description: OK }, '422': { description: no_pending_grant } }
 
   /invitations:
     get: { summary: Invitations en cours, responses: { '200': { description: OK } } }
     post:
-      summary: '[reauth] Invite un admin (5 comptes max, invitations comprises)'
-      requestBody: { content: { application/json: { schema: { type: object, properties: { email: { type: string } } } } } }
+      summary: '[reauth, admin] Invite un admin (5 max, invitations comprises) ou un collaborateur (sans limite)'
+      requestBody: { content: { application/json: { schema: { type: object, properties: { email: { type: string }, role: { type: string, enum: [admin, collaborator], default: admin } } } } } }
       responses: { '201': { description: OK }, '422': { description: seat_limit | email_taken } }
   /invitations/{uuid}:
     delete:

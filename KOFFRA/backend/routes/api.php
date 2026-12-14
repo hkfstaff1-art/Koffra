@@ -56,23 +56,31 @@ Route::middleware(['auth:sanctum', 'trusted.device', 'throttle:api'])->group(fun
     Route::delete('/devices/{uuid}', [DeviceController::class, 'destroy'])->whereUuid('uuid');
     Route::post('/devices/logout-others', [DeviceController::class, 'logoutOthers']);
 
-    Route::get('/admins', [AdminUserController::class, 'index']);
     Route::post('/vault-grants/confirm', [AdminUserController::class, 'confirmVault']);
-    Route::get('/invitations', [InvitationController::class, 'index']);
-    Route::get('/activity', [ActivityController::class, 'index']);
+    Route::post('/space-grants/confirm', [AdminUserController::class, 'confirmSpace']);
 
     // Actions sensibles : réauthentification récente obligatoire
     Route::middleware('reauth')->group(function () {
         Route::put('/me/password', [MeController::class, 'updatePassword']);
         Route::post('/me/recovery-key', [MeController::class, 'regenerateRecoveryKey']);
-        Route::post('/invitations', [InvitationController::class, 'store']);
-        Route::delete('/invitations/{uuid}', [InvitationController::class, 'destroy'])->whereUuid('uuid');
-        Route::post('/admins/{uuid}/vault-grant', [AdminUserController::class, 'grantVault'])->whereUuid('uuid');
-        Route::delete('/admins/{uuid}', [AdminUserController::class, 'disable'])->whereUuid('uuid');
     });
 
-    // --- Coffre partagé : accès confirmé à la clé active exigé ---------------------
-    Route::middleware('can:access-vault')->group(function () {
+    // --- Administration (rôle admin) -------------------------------------------------
+    Route::middleware('can:admin')->group(function () {
+        Route::get('/admins', [AdminUserController::class, 'index']);
+        Route::get('/invitations', [InvitationController::class, 'index']);
+        Route::get('/activity', [ActivityController::class, 'index']);
+
+        Route::middleware('reauth')->group(function () {
+            Route::post('/invitations', [InvitationController::class, 'store']);
+            Route::delete('/invitations/{uuid}', [InvitationController::class, 'destroy'])->whereUuid('uuid');
+            Route::post('/admins/{uuid}/vault-grant', [AdminUserController::class, 'grantVault'])->whereUuid('uuid');
+            Route::delete('/admins/{uuid}', [AdminUserController::class, 'disable'])->whereUuid('uuid');
+        });
+    });
+
+    // --- Coffre : admin (commun + espaces) ou collaborateur (son espace uniquement) ---
+    Route::middleware('can:use-vault')->group(function () {
         Route::get('/vault-items', [VaultItemController::class, 'index']);
         Route::post('/vault-items', [VaultItemController::class, 'store']);
         Route::get('/vault-items/{uuid}', [VaultItemController::class, 'show'])->whereUuid('uuid');
@@ -89,15 +97,22 @@ Route::middleware(['auth:sanctum', 'trusted.device', 'throttle:api'])->group(fun
         Route::get('/attachments/{uuid}', [AttachmentController::class, 'show'])->whereUuid('uuid');
         Route::delete('/attachments/{uuid}', [AttachmentController::class, 'destroy'])->whereUuid('uuid');
 
-        Route::get('/vault-keys/status', [VaultKeyController::class, 'status']);
-        Route::post('/vault-keys/{version}/activate', [VaultKeyController::class, 'activate'])->whereNumber('version');
-        Route::post('/vault-keys/{version}/abort', [VaultKeyController::class, 'abort'])->whereNumber('version');
-
         Route::middleware('reauth')->group(function () {
             Route::delete('/vault-items/{uuid}/force', [VaultItemController::class, 'forceDestroy'])->whereUuid('uuid');
             Route::post('/vault-items/purge', [VaultItemController::class, 'purge']);
-            Route::post('/vault-keys', [VaultKeyController::class, 'start']);
-            Route::post('/exports/encrypted', [ExportController::class, 'store']);
+        });
+
+        // Coffre commun uniquement (admin avec la clé active) : rotation, export, activation d'un espace.
+        Route::middleware('can:access-vault')->group(function () {
+            Route::get('/vault-keys/status', [VaultKeyController::class, 'status']);
+            Route::post('/vault-keys/{version}/activate', [VaultKeyController::class, 'activate'])->whereNumber('version');
+            Route::post('/vault-keys/{version}/abort', [VaultKeyController::class, 'abort'])->whereNumber('version');
+
+            Route::middleware('reauth')->group(function () {
+                Route::post('/vault-keys', [VaultKeyController::class, 'start']);
+                Route::post('/exports/encrypted', [ExportController::class, 'store']);
+                Route::post('/admins/{uuid}/space', [AdminUserController::class, 'createSpace'])->whereUuid('uuid');
+            });
         });
     });
 });
