@@ -45,6 +45,9 @@ class SecurityHeaders
         }
 
         $headers->remove('X-Powered-By');
+        if (! headers_sent()) {
+            header_remove('X-Powered-By'); // ajouté par PHP lui-même (expose_php)
+        }
 
         return $response;
     }

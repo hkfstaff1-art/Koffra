@@ -7,6 +7,7 @@ use App\Models\TrustedDevice;
 use App\Models\User;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
 
 class PruneCommandTest extends TestCase
@@ -49,7 +50,17 @@ class PruneCommandTest extends TestCase
 
     public function test_prune_is_scheduled_daily(): void
     {
-        $events = collect(app(Schedule::class)->events())->map->command->implode(' ');
-        $this->assertStringContainsString('koffra:prune', $events);
+        $prune = collect(app(Schedule::class)->events())->firstWhere('description', 'koffra:prune');
+        $this->assertNotNull($prune);
+        $this->assertSame('15 3 * * *', $prune->expression);
+        // Aucune tâche ne doit lancer de sous-processus (proc_open désactivé chez Hostinger)
+        $this->assertSame([], collect(app(Schedule::class)->events())->pluck('command')->filter()->values()->all());
+    }
+
+    public function test_scheduled_prune_runs_in_process(): void
+    {
+        $this->travelTo(now()->setTime(3, 15));
+        $this->artisan('schedule:run')->assertSuccessful();
+        $this->assertNotNull(Cache::get('koffra:scheduler:heartbeat'));
     }
 }
