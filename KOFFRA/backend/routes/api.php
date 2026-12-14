@@ -44,6 +44,7 @@ Route::middleware('throttle:auth')->group(function () {
 Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
 Route::post('/auth/otp/verify', [AuthController::class, 'verifyOtp'])->middleware('throttle:otp');
 Route::post('/auth/otp/resend', [AuthController::class, 'resendOtp'])->middleware('throttle:otp');
+Route::post('/auth/totp/verify', [AuthController::class, 'verifyTotp'])->middleware('throttle:otp');
 
 // --- Authentifié (session + appareil approuvé) ---------------------------------
 Route::middleware(['auth:sanctum', 'trusted.device', 'throttle:api'])->group(function () {
@@ -63,7 +64,10 @@ Route::middleware(['auth:sanctum', 'trusted.device', 'throttle:api'])->group(fun
     Route::middleware('reauth')->group(function () {
         Route::put('/me/password', [MeController::class, 'updatePassword']);
         Route::post('/me/recovery-key', [MeController::class, 'regenerateRecoveryKey']);
+        Route::post('/me/totp/setup', [MeController::class, 'totpSetup']);
+        Route::post('/me/totp/disable', [MeController::class, 'totpDisable'])->middleware('throttle:otp');
     });
+    Route::post('/me/totp/enable', [MeController::class, 'totpEnable'])->middleware('throttle:otp');
 
     // --- Administration (rôle admin) -------------------------------------------------
     Route::middleware('can:admin')->group(function () {

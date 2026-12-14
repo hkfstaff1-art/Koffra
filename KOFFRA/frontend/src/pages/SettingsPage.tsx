@@ -1,9 +1,11 @@
-import { Fingerprint, KeyRound, Lock, MonitorSmartphone, RefreshCcw, ScrollText, ShieldAlert, Timer, UserCog } from 'lucide-react'
+import { Fingerprint, KeyRound, Lock, MonitorSmartphone, RefreshCcw, ScrollText, ShieldAlert, ShieldCheck, Smartphone, Timer, UserCog } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { z } from 'zod'
 import { NavLink, Outlet } from 'react-router'
 import { useFeedback } from '../components/feedback'
 import { errorMessage } from '../components/format'
-import { Button, Modal, PasswordInput, SelectField } from '../components/ui'
+import { Badge, Button, CopyButton, Modal, PasswordInput, SelectField, TextInput } from '../components/ui'
+import { qrSvgPath } from '../components/qr'
 import { newPasswordSchema, rules, validate, type FieldErrors } from '../components/validation'
 import { changePassword, prepareLogin, publicKeyFingerprint, regenerateRecoveryKey, wipe } from '../crypto'
 import { useReauth } from '../app/reauth'
@@ -12,6 +14,8 @@ import { koffra, toApiPassword, toApiRecovery } from '../services/api/koffra'
 import { rotateVaultKey } from '../features/vault/operations'
 import { DemoDataSection } from '../features/vault/DemoData'
 import { RecoveryKeyNotice, StrengthMeter } from './auth/AuthLayout'
+
+const totpSchema = z.object({ code: rules.otp })
 
 const TABS = [
   { to: 'compte', label: 'Mon compte', icon: UserCog, admin: false },
@@ -107,6 +111,8 @@ export function AccountSettings() {
       </div>
 
       <div className="stack-lg">
+        <TwoFactorSection />
+
         <Section icon={Timer} title="Verrouillage automatique" description="Le coffre se verrouille aussi à la fermeture de l’onglet.">
           <SelectField label="Verrouiller après" value={autoLockMinutes} onChange={(e) => setAutoLockMinutes(Number(e.target.value))}>
             {[1, 2, 5, 10, 15, 30].map((m) => (
@@ -159,6 +165,123 @@ export function AccountSettings() {
         </Modal>
       ) : null}
     </div>
+  )
+}
+
+/** Double authentification par application (Google Authenticator, Microsoft Authenticator, 2FAS…). */
+function TwoFactorSection() {
+  const { me, refresh } = useSession()
+  const { withReauth } = useReauth()
+  const { toast } = useFeedback()
+  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null)
+  const [disabling, setDisabling] = useState(false)
+  const [code, setCode] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const enabled = me?.user.totp_enabled ?? false
+
+  const close = () => {
+    setSetup(null)
+    setDisabling(false)
+    setCode('')
+    setError(null)
+  }
+
+  async function start() {
+    setBusy(true)
+    try {
+      setSetup(await withReauth(() => koffra.totpSetup()))
+    } catch (err) {
+      toast('error', errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    const invalid = validate(totpSchema, { code })
+    if (invalid) return setError(invalid.code ?? 'Code invalide.')
+    setBusy(true)
+    setError(null)
+    try {
+      if (disabling) await withReauth(() => koffra.totpDisable(code))
+      else await koffra.totpEnable(code)
+      await refresh()
+      toast('success', disabling ? 'Double authentification désactivée.' : 'Double authentification activée : le code de l’application sera demandé à chaque connexion.')
+      close()
+    } catch (err) {
+      setError(errorMessage(err))
+      setCode('')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const qr = setup ? qrSvgPath(setup.uri) : null
+
+  return (
+    <Section
+      icon={ShieldCheck}
+      title="Double authentification"
+      description="En plus du mot de passe, un code à 6 chiffres de votre téléphone est demandé à chaque connexion."
+    >
+      <div className="row between">
+        {enabled ? <Badge tone="green">Activée</Badge> : <Badge tone="amber">Désactivée</Badge>}
+        {enabled ? (
+          <Button variant="secondary" size="sm" onClick={() => setDisabling(true)}>
+            Désactiver
+          </Button>
+        ) : (
+          <Button icon={Smartphone} size="sm" busy={busy && !setup} onClick={() => void start()}>
+            Activer
+          </Button>
+        )}
+      </div>
+
+      {setup || disabling ? (
+        <Modal icon={ShieldCheck} title={disabling ? 'Désactiver la double authentification' : 'Activer la double authentification'} onClose={close} size={disabling ? 'sm' : 'md'}>
+          <form onSubmit={submit} className="stack" noValidate>
+            {setup && qr ? (
+              <>
+                <ol className="bullets">
+                  <li>Installez une application d’authentification (Google Authenticator, Microsoft Authenticator, 2FAS…).</li>
+                  <li>Scannez ce QR code avec l’application.</li>
+                  <li>Saisissez le code à 6 chiffres qu’elle affiche.</li>
+                </ol>
+                <svg className="totp-qr" viewBox={`0 0 ${qr.size} ${qr.size}`} role="img" aria-label="QR code à scanner" shapeRendering="crispEdges">
+                  <rect width={qr.size} height={qr.size} fill="#fff" />
+                  <path d={qr.path} fill="#000" />
+                </svg>
+                <div className="totp-secret">
+                  <span className="muted small">Impossible de scanner ? Saisissez cette clé :</span>
+                  <code>{setup.secret.match(/.{1,4}/g)?.join(' ')}</code>
+                  <CopyButton value={setup.secret} label="Copier la clé" />
+                </div>
+              </>
+            ) : (
+              <p className="muted">Saisissez le code actuel de votre application. Votre mot de passe vous sera aussi demandé.</p>
+            )}
+            <TextInput
+              label="Code de l’application"
+              icon={Smartphone}
+              inputMode="numeric"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+              error={error}
+              autoComplete="one-time-code"
+              autoFocus
+              className="otp-input"
+              required
+            />
+            <Button type="submit" busy={busy} className="btn-block" variant={disabling ? 'danger' : 'primary'}>
+              {disabling ? 'Désactiver' : 'Activer'}
+            </Button>
+          </form>
+        </Modal>
+      ) : null}
+    </Section>
   )
 }
 

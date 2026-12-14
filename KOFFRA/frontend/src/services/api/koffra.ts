@@ -20,7 +20,7 @@ export interface SpaceGrant {
 }
 
 export interface MeResponse {
-  user: { uuid: string; name: string; email: string; status: string; role: Role; last_login_at: string | null; created_at: string | null }
+  user: { uuid: string; name: string; email: string; status: string; role: Role; totp_enabled: boolean; last_login_at: string | null; created_at: string | null }
   device: { uuid: string; label: string } | null
   keys: {
     kdf_params: KdfParams
@@ -34,6 +34,11 @@ export interface MeResponse {
   /** espace personnel (collaborateur) */
   space_uuid: string | null
   limits: { max_accounts: number; used_seats: number }
+}
+
+/** Double authentification activée : code de l'application demandé à chaque connexion. */
+export interface TotpRequired {
+  totp_required: true
 }
 
 export interface OtpRequired {
@@ -97,6 +102,7 @@ export interface AdminInfo {
   space_uuid: string | null
   /** admin : coffre commun ; collaborateur : son espace */
   vault_access: 'confirmed' | 'pending_confirmation' | 'none'
+  totp_enabled: boolean
   is_me: boolean
   last_login_at: string | null
   created_at: string | null
@@ -153,15 +159,19 @@ export const koffra = {
 
   prelogin: (email: string) => api.post<{ kdf_params: KdfParams }>('/auth/prelogin', { email }),
   login: (body: { email: string; auth_key: string; device_label: string }) =>
-    api.post<MeResponse | OtpRequired>('/auth/login', body, { silent401: true }),
+    api.post<MeResponse | OtpRequired | TotpRequired>('/auth/login', body, { silent401: true }),
   verifyOtp: (challenge: string, code: string) => api.post<MeResponse>('/auth/otp/verify', { challenge, code }),
   resendOtp: () => api.post<OtpRequired>('/auth/otp/resend'),
+  verifyTotp: (code: string) => api.post<MeResponse>('/auth/totp/verify', { code }),
   logout: () => api.post('/auth/logout', undefined, { silent401: true }),
   reauth: (authKey: string) => api.post('/auth/reauth', { auth_key: authKey }),
   me: () => api.get<MeResponse>('/me', { silent401: true }),
 
   changePassword: (body: ReturnType<typeof toApiPassword>) => api.put('/me/password', body),
   regenerateRecovery: (recovery: ReturnType<typeof toApiRecovery>) => api.post('/me/recovery-key', { recovery }),
+  totpSetup: () => api.post<{ secret: string; uri: string }>('/me/totp/setup'),
+  totpEnable: (code: string) => api.post<{ totp_enabled: boolean }>('/me/totp/enable', { code }),
+  totpDisable: (code: string) => api.post<{ totp_enabled: boolean }>('/me/totp/disable', { code }),
 
   recoveryStart: (email: string, recoveryAuthKey: string) =>
     api.post<{ challenge: string; destination: string; message: string }>('/recovery/start', { email, recovery_auth_key: recoveryAuthKey }),

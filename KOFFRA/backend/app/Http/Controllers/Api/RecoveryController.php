@@ -103,12 +103,17 @@ class RecoveryController extends Controller
 
         $data = $request->validated();
 
-        [$user, $device, $token] = DB::transaction(function () use ($pending, $data, $request) {
+        [$user, $device, $token, $hadTotp] = DB::transaction(function () use ($pending, $data, $request) {
             $user = User::lockForUpdate()->findOrFail($pending['user_id']);
             RecoveryRecord::whereKey($pending['record_id'])->update(['used_at' => now()]);
 
             $this->accounts->updatePassword($user, $data);
             $this->accounts->storeRecovery($user, $data['recovery']); // révoque l'ancienne clé
+
+            // Téléphone perdu : la clé de récupération + le code email remettent la double
+            // authentification à zéro (à réactiver ensuite depuis Paramètres).
+            $hadTotp = $user->hasTotp();
+            $user->forceFill(['totp_secret' => null, 'totp_enabled_at' => null, 'totp_last_step' => null])->save();
 
             // Toutes les sessions existantes sont fermées (compte potentiellement compromis).
             $this->devices->destroyUserSessions($user->id);
@@ -116,10 +121,10 @@ class RecoveryController extends Controller
             [$device, $token] = $this->devices->createPending($user, $data['device_label'], $request);
             $this->devices->approve($device, $request);
 
-            return [$user, $device, $token];
+            return [$user, $device, $token, $hadTotp];
         });
 
-        $this->logger->log('recovery.completed', $user, [], $device->id);
+        $this->logger->log('recovery.completed', $user, $hadTotp ? ['totp_reset' => true] : [], $device->id);
 
         return $this->sessions->open($request, $user, $device, $token, 'auth.login');
     }

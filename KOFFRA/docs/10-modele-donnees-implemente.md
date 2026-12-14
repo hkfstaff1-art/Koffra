@@ -7,7 +7,7 @@ Moteur InnoDB imposé. Testé sur MySQL 8.4 et MariaDB 11.4 (Hostinger).
 
 | Table | Rôle |
 |---|---|
-| `users` | Admins (5 max). `password` = Argon2id de l'authKey. Matériel crypto : `kdf_params`, `encrypted_user_key`, `public_key`, `encrypted_private_key` |
+| `users` | Admins (5 max). `password` = Argon2id de l'authKey. Matériel crypto : `kdf_params`, `encrypted_user_key`, `public_key`, `encrypted_private_key`. Double authentification : `totp_secret` (chiffré APP_KEY), `totp_enabled_at`, `totp_last_step` (anti-rejeu) |
 | `sessions` | Sessions Laravel (cookie HttpOnly) |
 | `trusted_devices` | Appareils approuvés ; `device_token_hash` = SHA-256 d'un jeton aléatoire en cookie |
 | `otp_challenges` | Codes OTP hachés, expiration, tentatives, consommation |

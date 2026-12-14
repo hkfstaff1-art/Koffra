@@ -1,4 +1,4 @@
-import { ArrowLeft, Lock, LogIn, LogOut, Mail, RotateCw, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, Lock, LogIn, LogOut, Mail, RotateCw, ShieldCheck, Smartphone } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { z } from 'zod'
@@ -21,6 +21,7 @@ export function LoginPage() {
   const [code, setCode] = useState('')
   const [errors, setErrors] = useState<FieldErrors<typeof values & { code: string }>>({})
   const [otp, setOtp] = useState<OtpRequired | null>(null)
+  const [totp, setTotp] = useState(false)
   const [wrapKey, setWrapKey] = useState<Uint8Array | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
@@ -46,6 +47,9 @@ export function LoginPage() {
       if ('otp_required' in res) {
         setOtp(res)
         setWrapKey(keys.wrapKey)
+      } else if ('totp_required' in res) {
+        setTotp(true)
+        setWrapKey(keys.wrapKey)
       } else {
         await finish(res, keys.wrapKey)
       }
@@ -60,13 +64,16 @@ export function LoginPage() {
     e.preventDefault()
     const invalid = validate(otpSchema, { code })
     setErrors(invalid ?? {})
-    if (invalid || !otp || !wrapKey) return
+    if (invalid || (!otp && !totp) || !wrapKey) return
     setBusy(true)
     setError(null)
     try {
-      await finish(await koffra.verifyOtp(otp.challenge, code), wrapKey)
+      await finish(otp ? await koffra.verifyOtp(otp.challenge, code) : await koffra.verifyTotp(code), wrapKey)
     } catch (err) {
       setError(errorMessage(err))
+      setCode('')
+      // Trop d'essais : la tentative est annulée côté serveur, retour au mot de passe.
+      if (err instanceof ApiError && err.code === 'totp_locked') await cancel(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -82,13 +89,49 @@ export function LoginPage() {
     }
   }
 
-  async function cancel() {
+  async function cancel(message: string | null = null) {
     if (wrapKey) await wipe(wrapKey)
     setWrapKey(null)
     setOtp(null)
+    setTotp(false)
     setCode('')
     setInfo(null)
-    setError(null)
+    setError(message)
+  }
+
+  if (totp) {
+    return (
+      <AuthLayout title="Double authentification" subtitle="Ouvrez votre application d’authentification et saisissez le code KOFFRA affiché.">
+        {error ? <Alert kind="error">{error}</Alert> : null}
+        <form onSubmit={submitCode} className="stack" noValidate>
+          <TextInput
+            label="Code de l’application"
+            icon={Smartphone}
+            inputMode="numeric"
+            maxLength={6}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+            error={errors.code}
+            hint="Le code change toutes les 30 secondes."
+            autoComplete="one-time-code"
+            autoFocus
+            className="otp-input"
+            required
+          />
+          <Button type="submit" busy={busy} className="btn-block">
+            Valider
+          </Button>
+          <div className="row between">
+            <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => void cancel()}>
+              Retour
+            </Button>
+            <Link to="/recuperation" className="small">
+              Téléphone perdu ?
+            </Link>
+          </div>
+        </form>
+      </AuthLayout>
+    )
   }
 
   if (otp) {
@@ -115,7 +158,7 @@ export function LoginPage() {
             Valider
           </Button>
           <div className="row between">
-            <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={cancel}>
+            <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => void cancel()}>
               Retour
             </Button>
             <Button variant="ghost" size="sm" icon={RotateCw} onClick={resend}>

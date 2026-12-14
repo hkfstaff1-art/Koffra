@@ -52,6 +52,7 @@ class AdminUserController extends Controller
                         ? self::access($grants)
                         : ($u->space ? self::access($spaceGrants) : 'none'),
                     'space_uuid' => $u->space?->uuid,
+                    'totp_enabled' => $u->hasTotp(),
                     'is_me' => $u->id === $request->user()->id,
                     'last_login_at' => $u->last_login_at?->toIso8601String(),
                     'created_at' => $u->created_at?->toIso8601String(),

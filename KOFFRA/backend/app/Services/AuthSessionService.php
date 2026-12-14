@@ -46,6 +46,7 @@ class AuthSessionService
                 'email' => $user->email,
                 'status' => $user->status,
                 'role' => $user->role,
+                'totp_enabled' => $user->hasTotp(),
                 'last_login_at' => $user->last_login_at?->toIso8601String(),
                 'created_at' => $user->created_at?->toIso8601String(),
             ],

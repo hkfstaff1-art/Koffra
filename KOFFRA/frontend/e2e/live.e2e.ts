@@ -106,6 +106,20 @@ async function spaceKeysFrom(account: UnlockedAccount, me: MeResponse): Promise<
   return keys
 }
 
+/** Code TOTP (RFC 6238) calculé comme le ferait une application d'authentification. */
+async function totpCode(secret: string, offsetSteps = 0): Promise<string> {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  const bits = [...secret].map((c) => alphabet.indexOf(c).toString(2).padStart(5, '0')).join('')
+  const key = new Uint8Array(Math.floor(bits.length / 8)).map((_, i) => parseInt(bits.slice(i * 8, i * 8 + 8), 2))
+  const counter = new DataView(new ArrayBuffer(8))
+  counter.setBigUint64(0, BigInt(Math.floor(Date.now() / 30_000) + offsetSteps))
+  const hmacKey = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'])
+  const h = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, counter.buffer))
+  const o = h[19]! & 0x0f
+  const value = ((h[o]! & 0x7f) << 24) | (h[o + 1]! << 16) | (h[o + 2]! << 8) | h[o + 3]!
+  return String(value % 1_000_000).padStart(6, '0')
+}
+
 const OWNER_PASSWORD = 'Propriétaire : phrase de passe e2e 2026 !'
 const INVITEE_PASSWORD = 'Invité : autre phrase de passe e2e 2026 ?'
 const COLLAB_PASSWORD = 'Collaborateur : sa phrase de passe e2e 2026 #'
@@ -267,11 +281,43 @@ describe('KOFFRA de bout en bout (API réelle + chiffrement réel)', () => {
     expect((await koffra.allItems()).find((i) => i.uuid === collabItemUuid)?.key_version).toBe(1)
   })
 
+  it('double authentification : code de l’application exigé à chaque connexion, sans email', async () => {
+    use('collab')
+    let me = await koffra.me()
+    const { authKey } = await prepareLogin(COLLAB_PASSWORD, me.keys.kdf_params)
+    await koffra.reauth(authKey)
+    const { secret, uri } = await koffra.totpSetup()
+    expect(uri).toContain(`secret=${secret}`)
+    await koffra.totpEnable(await totpCode(secret))
+    expect((await koffra.me()).user.totp_enabled).toBe(true)
+
+    await koffra.logout()
+    const mailsBefore = readFileSync(MAILLOG, 'utf8').length
+    const login = await koffra.login({ email: 'collab@koffra.test', auth_key: authKey, device_label: 'E2E collaborateur' })
+    expect(login).toEqual({ totp_required: true })
+    expect(readFileSync(MAILLOG, 'utf8').length).toBe(mailsBefore) // aucun code email
+    await expect(koffra.me()).rejects.toMatchObject({ status: 401 })
+    await expect(koffra.verifyTotp('000000')).rejects.toMatchObject({ code: 'totp_invalid' })
+
+    // Le code de l'activation est déjà consommé : le suivant (pas de 30 s) est accepté, décalage toléré.
+    const next = await totpCode(secret, 1)
+    me = await koffra.verifyTotp(next)
+    expect(me.user.totp_enabled).toBe(true)
+    // Rejouer le même code sur une nouvelle tentative : refusé
+    await koffra.logout()
+    await koffra.login({ email: 'collab@koffra.test', auth_key: authKey, device_label: 'E2E collaborateur' })
+    await expect(koffra.verifyTotp(next)).rejects.toMatchObject({ code: 'totp_invalid' })
+
+    use('owner')
+    expect((await koffra.admins()).data.find((a) => a.email === 'collab@koffra.test')?.totp_enabled).toBe(true)
+  })
+
   it('consigne les actions au journal sans aucun secret', async () => {
     use('owner')
     const log = JSON.stringify((await koffra.activity()).data)
     expect(log).toContain('vault.rotation_completed')
     expect(log).toContain('space.created')
+    expect(log).toContain('security.totp_enabled')
     expect(log).not.toContain(CLIENT_PHONE)
     expect(log).not.toContain(SECRET)
   })

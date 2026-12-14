@@ -72,6 +72,8 @@ components:
             name: { type: string }
             email: { type: string }
             status: { type: string, enum: [active, disabled] }
+            role: { type: string, enum: [admin, collaborator] }
+            totp_enabled: { type: boolean, description: Double authentification par application activée }
             last_login_at: { type: [string, 'null'], format: date-time }
         device:
           type: [object, 'null']
@@ -188,6 +190,13 @@ paths:
       summary: Renvoie un code (délai minimal 60 s)
       security: []
       responses: { '202': { description: Nouveau défi }, '429': { description: otp_cooldown } }
+  /auth/totp/verify:
+    post:
+      summary: Deuxième étape quand la double authentification est activée (après /auth/login → 202 { totp_required })
+      description: 5 essais par tentative de connexion ; un code déjà accepté ne peut pas être réutilisé. Approuve l'appareil s'il est nouveau.
+      security: []
+      requestBody: { content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string, pattern: '^[0-9]{6}$' } } } } } }
+      responses: { '200': { description: Session ouverte (même contenu que /me) }, '422': { description: 'totp_invalid { remaining_attempts } | totp_locked' } }
   /auth/logout:
     post: { summary: Déconnexion, responses: { '200': { description: OK } } }
   /auth/reauth:
@@ -218,6 +227,20 @@ paths:
       summary: '[reauth] Nouvelle clé de récupération (l''ancienne est révoquée)'
       requestBody: { content: { application/json: { schema: { type: object, properties: { recovery: { $ref: '#/components/schemas/RecoveryMaterial' } } } } } }
       responses: { '200': { description: OK } }
+  /me/totp/setup:
+    post:
+      summary: '[reauth] Double authentification — nouveau secret à scanner (inactif tant qu''un code n''est pas validé)'
+      responses: { '200': { description: '{ secret, uri (otpauth://) }' }, '409': { description: totp_already_enabled } }
+  /me/totp/enable:
+    post:
+      summary: Double authentification — active après un premier code valide de l'application
+      requestBody: { content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string, pattern: '^[0-9]{6}$' } } } } } }
+      responses: { '200': { description: '{ totp_enabled: true }' }, '422': { description: 'totp_invalid | totp_not_started' }, '409': { description: totp_already_enabled } }
+  /me/totp/disable:
+    post:
+      summary: '[reauth] Double authentification — désactivation (code de l''application exigé)'
+      requestBody: { content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string, pattern: '^[0-9]{6}$' } } } } } }
+      responses: { '200': { description: '{ totp_enabled: false }' }, '422': { description: totp_invalid }, '409': { description: totp_not_enabled } }
 
   /devices:
     get: { summary: Mes appareils approuvés, responses: { '200': { description: '{ data: [{ uuid, label, approved_at, last_seen_at, last_ip, revoked_at, current }] }' } } }

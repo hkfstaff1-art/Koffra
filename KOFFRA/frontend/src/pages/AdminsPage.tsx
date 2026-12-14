@@ -98,7 +98,7 @@ export function AdminsPage() {
               </span>
               <div className="grow">
                 <strong>
-                  {a.name} {a.is_me ? <Badge tone="blue">Vous</Badge> : null} <Badge tone={a.role === 'admin' ? 'blue' : 'neutral'}>{ROLE_LABELS[a.role]}</Badge>
+                  {a.name} {a.is_me ? <Badge tone="blue">Vous</Badge> : null} <Badge tone={a.role === 'admin' ? 'blue' : 'neutral'}>{ROLE_LABELS[a.role]}</Badge>{a.totp_enabled ? <> <Badge tone="green">2FA</Badge></> : null}
                 </strong>
                 <small className="muted">
                   {a.email} · dernière connexion : {formatDate(a.last_login_at)}

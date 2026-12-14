@@ -18,6 +18,7 @@ Le serveur ne doit jamais recevoir ni conserver les secrets en clair. Chiffremen
 - Le code OTP est envoyé uniquement à un canal préalablement vérifié. Ne pas révéler si un compte existe.
 - Pour un nouveau compte administrateur, invitation par administrateur existant + vérification hors bande ; aucun auto-ajout.
 - MFA par passkey/TOTP recommandé en complément du canal OTP. SMS seul n'est pas une protection suffisante contre le SIM swap.
+  → **Implémenté (déc. 2026)** : double authentification TOTP facultative par compte (Paramètres → Mon compte), exigée à chaque connexion une fois activée. Passkeys : non implémentées.
 - Limitation de débit, délai progressif et alertes sur connexions inhabituelles.
 
 ## Session et appareils

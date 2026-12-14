@@ -654,3 +654,8 @@ code.secret.masked { letter-spacing: 0.15em; color: var(--gray-600); }
   .shell { display: block; }
   .recovery-key { border: 2px solid #000; }
 }
+
+/* Double authentification */
+.totp-qr { display: block; width: 220px; max-width: 100%; height: auto; margin: 0 auto; border: 1px solid var(--gray-200); border-radius: 0.5rem; }
+.totp-secret { display: flex; flex-direction: column; align-items: center; gap: 0.35rem; text-align: center; }
+.totp-secret code { font-size: 0.95rem; letter-spacing: 0.04em; word-break: break-all; background: var(--gray-100); padding: 0.35rem 0.6rem; border-radius: 0.4rem; }

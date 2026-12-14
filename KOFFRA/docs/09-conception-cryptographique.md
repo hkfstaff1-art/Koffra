@@ -63,7 +63,7 @@ Encodage binaire → texte : base64url sans padding.
 
 ## 5. Flux
 1. **Installation / création de compte** : le client génère sel, userKey, paire X25519 et clé de récupération. Pour le premier admin, il génère aussi la vaultKey v1. Il envoie au serveur `authKey` et les enveloppes, jamais de clé en clair.
-2. **Connexion** : le client demande les paramètres KDF de l'email. Pour un email inconnu, le serveur renvoie un sel factice déterministe (HMAC), pour ne pas révéler l'existence du compte. Le client envoie `authKey`, puis l'OTP sur un nouvel appareil. Il déchiffre ensuite localement userKey, la clé privée et la vaultKey.
+2. **Connexion** : le client demande les paramètres KDF de l'email. Pour un email inconnu, le serveur renvoie un sel factice déterministe (HMAC), pour ne pas révéler l'existence du compte. Le client envoie `authKey`, puis l'OTP email sur un nouvel appareil. Si la **double authentification** est activée, le code de l'application (TOTP, RFC 6238) est exigé à **chaque** connexion, appareil connu ou non, et remplace le code email (5 essais par tentative, anti-rejeu par pas de 30 s, secret chiffré par APP_KEY). La récupération (clé de récupération + code email) la remet à zéro. Il déchiffre ensuite localement userKey, la clé privée et la vaultKey.
 3. **Invitation d'un admin** : l'invité crée ses clés. L'invitant vérifie hors bande l'**empreinte** de la clé publique de l'invité (lue à voix haute ou par téléphone), puis scelle la vaultKey pour cette clé. À sa première ouverture, l'invité ré-enveloppe la vaultKey avec sa userKey (accès confirmé) et l'enveloppe scellée est supprimée.
 4. **Changement de mot de passe** : nouveau sel, nouvelle `authKey`, nouvelle enveloppe de userKey. Rien d'autre n'est re-chiffré.
 5. **Récupération** : la clé de récupération (affichée une seule fois, 256 bits, groupes base32 + somme de contrôle) déchiffre userKey. L'utilisateur choisit un nouveau mot de passe (flux 4). Le serveur ne stocke qu'une empreinte et un vérificateur haché.
@@ -80,6 +80,8 @@ Encodage binaire → texte : base64url sans padding.
 | Interception réseau | ✅ | TLS 1.2+ et HSTS, plus le chiffrement de bout en bout |
 | Vol du cookie de session | ⚠️ partiel | Le cookie seul ne permet pas de déchiffrer. Le cookie est HttpOnly et SameSite, avec révocation |
 | Vol du mot de passe seul, depuis un nouvel appareil | ✅ | OTP vers l'email déjà vérifié et approbation de l'appareil |
+| Vol du mot de passe + accès à la boîte email, ou appareil approuvé volé | ✅ si 2FA activée | Code TOTP de l'application exigé à chaque connexion. Sans 2FA : ⚠️ |
+| Vol du mot de passe + du téléphone (2FA) | ⚠️ | Le coffre reste chiffré par le mot de passe ; révoquer les appareils et changer le mot de passe |
 | Ciphertext altéré ou déplacé | ✅ | Tag Poly1305 et AD contextuelles |
 | Serveur imposant une KDF faible | ✅ | Plancher validé côté client |
 | Serveur substituant une clé publique à l'invitation | ✅ | Vérification hors bande de l'empreinte |

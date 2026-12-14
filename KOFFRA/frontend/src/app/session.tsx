@@ -178,9 +178,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const { kdf_params } = await koffra.prelogin(email)
         const keys = await prepareLogin(password, kdf_params)
         const res = await koffra.login({ email, auth_key: keys.authKey, device_label: deviceLabel() })
-        if ('otp_required' in res) {
+        if ('otp_required' in res || 'totp_required' in res) {
           await wipe(keys.wrapKey)
-          await toAnonymous() // appareil à re-vérifier : retour à l'écran de connexion
+          await toAnonymous() // code de vérification exigé : retour à l'écran de connexion
           return
         }
         await openSession(res, keys.wrapKey)

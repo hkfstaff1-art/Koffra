@@ -22,7 +22,7 @@ use Illuminate\Notifications\Notifiable;
  * @property string $role
  */
 #[Fillable(['name', 'email', 'password', 'kdf_params', 'encrypted_user_key', 'public_key', 'encrypted_private_key', 'invited_by', 'email_verified_at'])]
-#[Hidden(['id', 'password', 'kdf_params', 'encrypted_user_key', 'encrypted_private_key', 'invited_by'])]
+#[Hidden(['id', 'password', 'kdf_params', 'encrypted_user_key', 'encrypted_private_key', 'invited_by', 'totp_secret', 'totp_last_step'])]
 class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
@@ -53,12 +53,21 @@ class User extends Authenticatable
             'kdf_params' => 'array',
             'encrypted_user_key' => 'array',
             'encrypted_private_key' => 'array',
+            'totp_secret' => 'encrypted',
+            'totp_enabled_at' => 'datetime',
+            'totp_last_step' => 'integer',
         ];
     }
 
     public function isActive(): bool
     {
         return $this->status === self::STATUS_ACTIVE;
+    }
+
+    /** Double authentification par application activée. */
+    public function hasTotp(): bool
+    {
+        return $this->totp_enabled_at !== null;
     }
 
     public function isAdmin(): bool
